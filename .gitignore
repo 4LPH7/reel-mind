@@ -1,0 +1,13 @@
+.venv/
+.env
+data/
+vault/reels/
+vault/concepts/
+vault/assets/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/

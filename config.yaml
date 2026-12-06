@@ -1,0 +1,56 @@
+vault_dir: "./vault"
+db_path: "./data/state.db"
+temp_dir: "./data/tmp"
+keep_thumbnails: true
+
+fetcher:
+  min_delay_sec: 3.5
+  max_delay_sec: 6.5
+  max_retries: 2
+  cookies_file: null               # Recommended: "./data/ig_cookies.txt" (burner account)
+  cookies_from_browser: null       # Optional fallback: "chrome" | "firefox"
+
+whisper:
+  model_size: "small"              # tiny | base | small | medium | large-v3-turbo
+  device: "auto"                   # auto | cpu | cuda
+  compute_type: "int8"
+
+vision_fallback:
+  enabled: true
+  min_transcript_chars: 60
+  frame_positions: [0.15, 0.45, 0.75, 0.90]
+
+llm:
+  base_url: "http://127.0.0.1:20128/v1"
+  model: "hive-fast"               # Override via OMNIROUTE_MODEL in .env
+  vision_model: null               # Override via OMNIROUTE_VISION_MODEL; defaults to llm.model
+  temperature: 0.2
+  timeout_sec: 45
+  max_injected_concepts: 60
+
+taxonomy:
+  categories:
+    - DevTools
+    - AI & Agents
+    - Security & Hacking
+    - Productivity
+    - Design & UI
+    - Finance
+    - Health & Fitness
+    - Cooking
+    - Career
+    - Other
+  seed_concepts:
+    - Self-Hosting
+    - Docker
+    - Python
+    - Prompt Engineering
+    - Obsidian
+    - Linux
+    - Automation
+    - Cybersecurity
+  concept_aliases:
+    infosec: Cybersecurity
+    sec: Cybersecurity
+    k8s: Kubernetes
+    ai-agents: AI Agents

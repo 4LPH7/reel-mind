@@ -1,0 +1,54 @@
+[project]
+name = "reel-mind"
+version = "0.1.0"
+description = "Local Instagram Saved & Share Sheet pipeline to an Obsidian knowledge graph"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "ARUL G" }]
+keywords = ["instagram", "reels", "obsidian", "knowledge-graph", "faster-whisper", "yt-dlp", "fastapi"]
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.32,<1.0",
+    "pydantic>=2.9,<3.0",
+    "pydantic-settings>=2.6,<3.0",
+    "pyyaml>=6.0,<7.0",
+    "httpx>=0.27,<1.0",
+    "openai>=1.55,<3.0",
+    "yt-dlp",
+    "faster-whisper>=1.1,<2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<10.0",
+    "pytest-asyncio>=0.24,<2.0",
+    "ruff>=0.8,<1.0",
+]
+
+[project.scripts]
+reel-mind = "reel_mind.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/4LPH7/reel-mind"
+Repository = "https://github.com/4LPH7/reel-mind"
+Issues = "https://github.com/4LPH7/reel-mind/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["reel_mind"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

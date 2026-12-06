@@ -1,0 +1,64 @@
+filters:
+  and:
+    - 'file.inFolder("reels")'
+    - 'file.ext == "md"'
+
+properties:
+  title:
+    displayName: "Title"
+  category:
+    displayName: "Category"
+  status:
+    displayName: "Status"
+  creator:
+    displayName: "Creator"
+  saved_at:
+    displayName: "Saved"
+  tags:
+    displayName: "Tags"
+
+views:
+  - type: cards
+    name: "Inbox (Visual Triage)"
+    filters:
+      and:
+        - 'status == "inbox"'
+    image: cover
+    order:
+      - title
+      - category
+      - creator
+      - saved_at
+
+  - type: cards
+    name: "Triage Board (Grouped)"
+    image: cover
+    groupBy:
+      property: status
+      direction: ASC
+    order:
+      - title
+      - category
+      - creator
+
+  - type: table
+    name: "Actionable"
+    filters:
+      and:
+        - 'status == "actionable"'
+    order:
+      - title
+      - category
+      - tags
+      - saved_at
+
+  - type: table
+    name: "Reference"
+    filters:
+      and:
+        - 'status == "reference"'
+    order:
+      - title
+      - category
+      - tags
+      - saved_at
