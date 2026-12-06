@@ -56,6 +56,14 @@ class LLMConfig(BaseModel):
     max_injected_concepts: int = Field(default=60, ge=1)
 
 
+class EmbeddingsConfig(BaseModel):
+    """Settings for local-hash or OmniRoute semantic embeddings."""
+
+    provider: str = "auto"  # auto | omniroute | local_hash
+    model: str = "text-embedding-3-small"
+    dims: int = Field(default=384, ge=64, le=3072)
+
+
 class TelegramConfig(BaseModel):
     """Settings for Telegram Bot API long-polling and notifications."""
 
@@ -112,6 +120,7 @@ class AppConfig(BaseModel):
     whisper: WhisperConfig = Field(default_factory=WhisperConfig)
     vision_fallback: VisionFallbackConfig = Field(default_factory=VisionFallbackConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     taxonomy: TaxonomyConfig = Field(default_factory=TaxonomyConfig)
     secrets: EnvSecrets = Field(default_factory=EnvSecrets)

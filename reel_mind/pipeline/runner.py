@@ -13,6 +13,7 @@ from shutil import rmtree
 from uuid import uuid4
 
 from reel_mind.config import AppConfig
+from reel_mind.intelligence.feedback import format_feedback_examples
 from reel_mind.knowledge.concepts import refresh_concept_dashboards
 from reel_mind.notifications import Notifier
 from reel_mind.pipeline.classifier import ReelClassifier
@@ -23,6 +24,11 @@ from reel_mind.pipeline.fetcher import (
 )
 from reel_mind.pipeline.transcriber import ReelTranscriber
 from reel_mind.pipeline.vision import VisionExtractor, extract_keyframes
+from reel_mind.retrieval.embeddings import (
+    EmbeddingProvider,
+    build_reel_embedding_text,
+    index_reel_embedding,
+)
 from reel_mind.storage.db import ReelDatabase
 from reel_mind.storage.vault_writer import collect_canonical_concepts, write_reel_note
 
@@ -64,6 +70,7 @@ class PipelineRunner:
         vision: VisionExtractor | None = None,
         classifier: ReelClassifier | None = None,
         notifier: Notifier | None = None,
+        embeddings: EmbeddingProvider | None = None,
         worker_id: str | None = None,
     ) -> None:
         self.cfg = cfg
@@ -72,6 +79,7 @@ class PipelineRunner:
         self.vision = vision or VisionExtractor(cfg)
         self.classifier = classifier or ReelClassifier(cfg)
         self.notifier = notifier or Notifier(cfg, self.db)
+        self.embeddings = embeddings or EmbeddingProvider(cfg)
         self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:6]}"
 
     def _cleanup_work_dir(self, work_dir: Path) -> None:
@@ -157,12 +165,14 @@ class PipelineRunner:
                 if hasattr(transcript, "format_timestamped")
                 else transcript.text
             )
+            feedback_examples = format_feedback_examples(self.db, limit=8)
             classified = self.classifier.classify(
                 caption=fetched.caption,
                 transcript=prompt_transcript,
                 vision_text=vision_text,
                 user_note=record.user_note,
                 canonical_concepts=canonical,
+                feedback_examples=feedback_examples,
             )
 
             saved_at = record.saved_at or fetched.upload_date
@@ -207,6 +217,13 @@ class PipelineRunner:
                 evidence=ev_dicts,
             )
 
+            initial_snapshot = {
+                "category": classified.category,
+                "content_type": content_type,
+                "quality_score": quality_score,
+                "tags": classified.tags,
+                "concepts": classified.concepts,
+            }
             self.db.save_reel_knowledge(
                 shortcode,
                 content_type=content_type,
@@ -217,16 +234,30 @@ class PipelineRunner:
                 tools=tools,
                 relationships=rel_dicts,
                 evidence=ev_dicts,
+                initial_metadata=initial_snapshot,
             )
+            full_transcript = f"{fetched.caption}\n{combined_transcript}".strip()
             self.db.mark_done(
                 shortcode,
                 note_path=str(note_path),
                 creator=creator,
                 title=classified.title,
                 core_takeaway=classified.core_takeaway,
-                transcript=f"{fetched.caption}\n{combined_transcript}".strip(),
+                transcript=full_transcript,
                 tags=classified.tags,
             )
+            embed_text = build_reel_embedding_text(
+                {
+                    "title": classified.title,
+                    "core_takeaway": classified.core_takeaway,
+                    "facts": facts,
+                    "techniques": techniques,
+                    "tools": tools,
+                    "tags": " ".join(classified.tags),
+                    "transcript": full_transcript,
+                }
+            )
+            index_reel_embedding(self.db, self.embeddings, shortcode, embed_text)
             touched = set(classified.concepts)
             for rel in rel_dicts:
                 if rel.get("source"):

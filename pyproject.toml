@@ -1,6 +1,6 @@
 [project]
 name = "reel-mind"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local Instagram Saved & Share Sheet pipeline to an Obsidian knowledge graph"
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,6 +17,7 @@ dependencies = [
     "openai>=1.55,<3.0",
     "yt-dlp",
     "faster-whisper>=1.1,<2.0",
+    "numpy>=1.26,<3.0",
 ]
 
 [project.optional-dependencies]

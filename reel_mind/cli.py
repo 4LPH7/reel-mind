@@ -13,6 +13,10 @@ from reel_mind.config import load_config
 from reel_mind.ingest.import_export import import_saved_posts_json
 from reel_mind.ingest.url_utils import parse_instagram_url
 from reel_mind.ingest.webhook import create_app
+from reel_mind.intelligence.feedback import (
+    find_low_signal_recommendations,
+    sync_feedback_from_vault,
+)
 from reel_mind.knowledge.concepts import (
     find_duplicate_concepts,
     merge_concepts,
@@ -26,6 +30,9 @@ from reel_mind.ops.doctor import run_doctor
 from reel_mind.ops.init_wizard import run_init
 from reel_mind.ops.lock import InstanceAlreadyRunningError, SingleInstanceLock
 from reel_mind.pipeline.runner import PipelineRunner
+from reel_mind.retrieval.ask import KnowledgeQA
+from reel_mind.retrieval.embeddings import EmbeddingProvider, reindex_all_embeddings
+from reel_mind.retrieval.hybrid import HybridRetriever
 from reel_mind.storage.db import ReelDatabase
 from reel_mind.storage.vault_writer import prune_trashed, reconcile_vault
 
@@ -75,9 +82,37 @@ def _build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
     run_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
 
-    search = sub.add_parser("search", help="Full-text search across processed Reels")
+    search = sub.add_parser("search", help="Hybrid or FTS5 search across processed Reels")
     search.add_argument("query", help="Search keywords")
     search.add_argument("--limit", type=int, default=10, help="Max results")
+    search.add_argument("--mode", choices=["hybrid", "fts"], default="hybrid")
+
+    sub.add_parser("embed", help="Build or refresh embeddings for all processed Reels")
+
+    rel = sub.add_parser("related", help="Find semantically and graph-related Reels")
+    rel.add_argument("shortcode", help="Reel shortcode")
+    rel.add_argument("--limit", type=int, default=5, help="Max related Reels")
+
+    ask = sub.add_parser("ask", help="Synthesize grounded answers from saved Reels")
+    ask.add_argument("question", help="Question to answer from your knowledge vault")
+    ask.add_argument("--limit", type=int, default=6, help="Max source Reels to synthesize")
+
+    fb = sub.add_parser("feedback", help="Manage human-correction learning loop")
+    fb_sub = fb.add_subparsers(dest="feedback_action", required=True)
+    fb_sync = fb_sub.add_parser("sync", help="Detect edits made in Obsidian frontmatter")
+    fb_sync.add_argument("--pending", action="store_true", help="Record inactive until approved")
+    fb_list = fb_sub.add_parser("list", help="List recorded feedback preferences")
+    fb_list.add_argument("--active-only", action="store_true")
+    fb_app = fb_sub.add_parser("approve", help="Enable a feedback preference by ID")
+    fb_app.add_argument("feedback_id", type=int)
+    fb_undo = fb_sub.add_parser("undo", help="Disable/undo a feedback preference by ID")
+    fb_undo.add_argument("feedback_id", type=int)
+
+    low = sub.add_parser(
+        "review-low-signal",
+        help="List low quality_score inbox Reels as non-destructive recommendations",
+    )
+    low.add_argument("--max-score", type=int, default=2, choices=[1, 2, 3, 4, 5])
 
     prune = sub.add_parser("prune", help="Delete notes marked status: trash and orphan assets")
     prune.add_argument(
@@ -219,14 +254,88 @@ def app(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "search":
-        hits = db.search_fts(args.query, limit=args.limit)
-        if not hits:
+        if args.mode == "fts":
+            hits = db.search_fts(args.query, limit=args.limit)
+            if not hits:
+                print("No matching Reels found.")
+                return 0
+            for hit in hits:
+                print(f"[{hit.shortcode}] {hit.title}")
+                print(f"  {hit.core_takeaway}")
+                print(f"  {hit.note_path or hit.url}")
+            return 0
+
+        retriever = HybridRetriever(cfg, db)
+        hhits = retriever.search(args.query, limit=args.limit)
+        if not hhits:
             print("No matching Reels found.")
             return 0
-        for hit in hits:
-            print(f"[{hit.shortcode}] {hit.title}")
-            print(f"  {hit.core_takeaway}")
-            print(f"  {hit.note_path or hit.url}")
+        for h in hhits:
+            via = "+".join(dict.fromkeys(h.reasons))
+            print(f"[{h.shortcode}] {h.title} (score={h.score}, via={via})")
+            print(f"  {h.core_takeaway}")
+            print(f"  {h.note_path or h.url}")
+        return 0
+
+    if args.command == "embed":
+        count = reindex_all_embeddings(db, EmbeddingProvider(cfg))
+        print(json.dumps({"indexed": count}, indent=2))
+        return 0
+
+    if args.command == "related":
+        retriever = HybridRetriever(cfg, db)
+        rhits = retriever.find_related(args.shortcode, limit=args.limit)
+        print(
+            json.dumps(
+                [
+                    {
+                        "shortcode": h.shortcode,
+                        "title": h.title,
+                        "score": h.score,
+                        "reasons": h.reasons,
+                        "url": h.url,
+                    }
+                    for h in rhits
+                ],
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "ask":
+        res = KnowledgeQA(cfg, db).ask(args.question, limit=args.limit)
+        print(res.answer)
+        if res.sources:
+            print("\nSources:")
+            for src in res.sources:
+                print(f"- [{src.shortcode}] {src.title} ({src.url})")
+        return 0
+
+    if args.command == "feedback":
+        if args.feedback_action == "sync":
+            summary = sync_feedback_from_vault(
+                cfg.resolved_vault_dir, db, auto_activate=not args.pending
+            )
+            print(json.dumps(summary.__dict__, indent=2))
+            return 0
+        if args.feedback_action == "list":
+            rows = db.list_feedback(active_only=args.active_only)
+            print(json.dumps(rows, indent=2))
+            return 0
+        if args.feedback_action == "approve":
+            ok = db.set_feedback_active(args.feedback_id, active=True)
+            print(json.dumps({"id": args.feedback_id, "active": True, "updated": ok}))
+            return 0 if ok else 1
+        if args.feedback_action == "undo":
+            ok = db.set_feedback_active(args.feedback_id, active=False)
+            print(json.dumps({"id": args.feedback_id, "active": False, "updated": ok}))
+            return 0 if ok else 1
+
+    if args.command == "review-low-signal":
+        recs = find_low_signal_recommendations(
+            cfg.resolved_vault_dir, db, max_score=args.max_score
+        )
+        print(json.dumps([r.__dict__ for r in recs], indent=2))
         return 0
 
     if args.command == "prune":

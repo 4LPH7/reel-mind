@@ -99,6 +99,7 @@ class ReelClassifier:
         vision_text: str,
         user_note: str,
         canonical_concepts: list[str],
+        feedback_examples: str = "",
     ) -> list[dict[str, str]]:
         categories_str = ", ".join(self.cfg.taxonomy.categories)
         concepts_str = ", ".join(canonical_concepts) if canonical_concepts else "(none yet)"
@@ -128,6 +129,8 @@ class ReelClassifier:
             "- Never invent facts, tools, timestamps, or action steps not in the source.\n"
             "- If signal is too thin or entertainment only, use 'Other' and say so plainly."
         )
+        if feedback_examples.strip():
+            system += f"\n\nApproved user preferences from past corrections:\n{feedback_examples}"
 
         parts: list[str] = []
         if user_note.strip():
@@ -212,6 +215,7 @@ class ReelClassifier:
         vision_text: str,
         user_note: str,
         canonical_concepts: list[str],
+        feedback_examples: str = "",
     ) -> ClassificationResult:
         """Call OmniRoute JSON mode, validate with Pydantic, and retry once on bad JSON."""
         client = self._get_client()
@@ -221,6 +225,7 @@ class ReelClassifier:
             vision_text=vision_text,
             user_note=user_note,
             canonical_concepts=canonical_concepts,
+            feedback_examples=feedback_examples,
         )
 
         last_error = ""

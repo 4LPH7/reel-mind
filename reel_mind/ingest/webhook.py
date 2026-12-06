@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 from reel_mind.config import AppConfig
 from reel_mind.ingest.url_utils import SHORTCODE_RE, parse_instagram_url
 from reel_mind.pipeline.runner import PipelineRunner
+from reel_mind.retrieval.ask import KnowledgeQA
+from reel_mind.retrieval.hybrid import HybridRetriever
 from reel_mind.storage.db import ReelDatabase
 
 logger = logging.getLogger(__name__)
@@ -213,22 +215,97 @@ def create_app(
     async def search_reels(
         q: str = Query(..., min_length=1, max_length=200),
         limit: int = Query(default=10, ge=1, le=50),
+        mode: str = Query(default="hybrid", pattern="^(hybrid|fts)$"),
         x_webhook_secret: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
-        hits = await asyncio.to_thread(active_db.search_fts, q, limit=limit)
+        if mode == "fts":
+            hits = await asyncio.to_thread(active_db.search_fts, q, limit=limit)
+            return {
+                "query": q,
+                "mode": "fts",
+                "results": [
+                    {
+                        "shortcode": h.shortcode,
+                        "title": h.title,
+                        "core_takeaway": h.core_takeaway,
+                        "tags": h.tags,
+                        "note_path": h.note_path,
+                        "url": h.url,
+                    }
+                    for h in hits
+                ],
+            }
+        retriever = HybridRetriever(cfg, active_db)
+        hybrid_hits = await asyncio.to_thread(retriever.search, q, limit=limit)
         return {
             "query": q,
+            "mode": "hybrid",
             "results": [
                 {
                     "shortcode": h.shortcode,
                     "title": h.title,
                     "core_takeaway": h.core_takeaway,
+                    "score": h.score,
+                    "reasons": h.reasons,
                     "tags": h.tags,
+                    "tools": h.tools,
                     "note_path": h.note_path,
                     "url": h.url,
                 }
+                for h in hybrid_hits
+            ],
+        }
+
+    @app.get("/related/{shortcode}")
+    async def related_reels(
+        shortcode: str,
+        limit: int = Query(default=5, ge=1, le=20),
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        if not SHORTCODE_RE.match(shortcode):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid shortcode format",
+            )
+        retriever = HybridRetriever(cfg, active_db)
+        hits = await asyncio.to_thread(retriever.find_related, shortcode, limit=limit)
+        return {
+            "shortcode": shortcode,
+            "related": [
+                {
+                    "shortcode": h.shortcode,
+                    "title": h.title,
+                    "score": h.score,
+                    "reasons": h.reasons,
+                    "url": h.url,
+                }
                 for h in hits
+            ],
+        }
+
+    @app.get("/ask")
+    async def ask_knowledge(
+        q: str = Query(..., min_length=2, max_length=400),
+        limit: int = Query(default=6, ge=1, le=15),
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        qa = KnowledgeQA(cfg, active_db)
+        res = await asyncio.to_thread(qa.ask, q, limit=limit)
+        return {
+            "question": res.question,
+            "answer": res.answer,
+            "sources": [
+                {
+                    "shortcode": s.shortcode,
+                    "title": s.title,
+                    "score": s.score,
+                    "url": s.url,
+                    "note_path": s.note_path,
+                }
+                for s in res.sources
             ],
         }
 

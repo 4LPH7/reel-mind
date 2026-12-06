@@ -168,10 +168,44 @@ def _migrate_0003_knowledge_graph(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_0004_retrieval_and_feedback(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(
+        conn, "reel_knowledge", "initial_metadata_json", "TEXT NOT NULL DEFAULT '{}'"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reel_embeddings (
+            shortcode TEXT PRIMARY KEY,
+            model TEXT NOT NULL,
+            dims INTEGER NOT NULL,
+            vector BLOB NOT NULL,
+            content_hash TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feedback_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shortcode TEXT NOT NULL,
+            field TEXT NOT NULL,
+            context_snippet TEXT NOT NULL DEFAULT '',
+            ai_value TEXT NOT NULL,
+            human_value TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            UNIQUE(shortcode, field, human_value)
+        );
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "initial", _migrate_0001_initial),
     (2, "leases_retries_and_state", _migrate_0002_leases_retries_and_state),
     (3, "knowledge_graph", _migrate_0003_knowledge_graph),
+    (4, "retrieval_and_feedback", _migrate_0004_retrieval_and_feedback),
 ]
 
 

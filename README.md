@@ -75,10 +75,15 @@ uv run reel-mind process [--limit 10] [--retry-failed]
 uv run reel-mind run --host 127.0.0.1 --port 8787
 uv run reel-mind serve --host 100.x.y.z --port 8787
 
-# Recovery, maintenance, knowledge graph & search
+# Recovery, maintenance, knowledge graph, retrieval & feedback
 uv run reel-mind auth status             # status | resume (after refreshing cookies)
-uv run reel-mind search "reverse proxy"
+uv run reel-mind search "reverse proxy"  # hybrid (FTS5+vector+graph) or --mode fts
+uv run reel-mind embed                   # Index/refresh local or OmniRoute embeddings
+uv run reel-mind related C9SEsmYCx_M     # Find semantically/graph-related Reels
+uv run reel-mind ask "How do I isolate local Docker services?"
 uv run reel-mind concepts list           # list | dedup | merge | rename | refresh | graph
+uv run reel-mind feedback sync           # sync | list | approve <id> | undo <id>
+uv run reel-mind review-low-signal       # Non-destructive low-quality inbox suggestions
 uv run reel-mind prune --dry-run         # Deletes status: trash notes + orphan thumbnails
 uv run reel-mind reconcile --dry-run     # Syncs deleted notes & orphan thumbnails
 uv run reel-mind stats
@@ -94,7 +99,9 @@ All endpoints except `/health` require `X-Webhook-Secret: <REEL_MIND_WEBHOOK_SEC
 | `POST` | `/ingest` | Enqueue `{ "url": "...", "note": "..." }`; returns `202 Accepted` |
 | `POST` | `/auth/resume` | Clear persisted `auth_paused` flag after cookie refresh |
 | `GET` | `/reels/{shortcode}` | Check `ingest_status`, `error_code`, `retry_count`, and `note_path` |
-| `GET` | `/search?q=...&limit=10` | Query SQLite FTS5 index |
+| `GET` | `/search?q=...&mode=hybrid` | Hybrid (FTS5 + vector + graph) or `fts` search |
+| `GET` | `/related/{shortcode}` | Discover semantically & graph-related Reels |
+| `GET` | `/ask?q=...&limit=6` | Synthesize cited answer across saved Reels |
 
 ## Telegram Capture Setup
 

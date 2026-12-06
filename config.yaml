@@ -34,6 +34,11 @@ llm:
   timeout_sec: 45
   max_injected_concepts: 60
 
+embeddings:
+  provider: "auto"                 # auto | omniroute | local_hash
+  model: "text-embedding-3-small"  # Or local Ollama model via OmniRoute
+  dims: 384                        # Used by offline local_hash fallback
+
 telegram:
   enabled: false
   allowed_chat_ids: []             # Add your numeric Telegram user/chat ID(s)

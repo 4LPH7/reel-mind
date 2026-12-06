@@ -39,9 +39,12 @@
 - Canonical concept deduplication (`reel-mind concepts dedup`), merging (`merge`), renaming (`rename`), and graph inspection (`graph`)
 - Cross-Reel relationship edges & evidence provenance stored in SQLite (`reel_knowledge`, `concept_edges`)
 
-### Phase 4 — Intelligence & Hybrid Retrieval (Planned)
-- Local embeddings + hybrid FTS5 + vector + graph retrieval (`reel-mind ask`)
-- Explicit human-correction feedback loop & non-destructive quality recommendations
+### Phase 4 — Intelligence & Hybrid Retrieval (Implemented)
+- Local deterministic feature-hash embeddings + configurable OmniRoute `/v1/embeddings` adapter (`reel_embeddings`)
+- Hybrid FTS5 + vector cosine + graph RRF retrieval (`reel-mind search --mode hybrid`)
+- Semantic + shared-concept related-Reel discovery (`reel-mind related <shortcode>`, `GET /related/{shortcode}`)
+- Grounded cross-source QA synthesis with citations & timestamps (`reel-mind ask`, `GET /ask`)
+- Explicit, reversible human-correction learning loop (`reel-mind feedback sync|list|approve|undo`) & non-destructive `review-low-signal` recommendations
 
 ### Phase 5 — Ecosystem & UX (Planned)
 - Local web dashboard (keyboard-driven triage & queue monitor)
