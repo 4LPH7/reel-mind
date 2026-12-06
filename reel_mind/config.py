@@ -73,6 +73,14 @@ class TelegramConfig(BaseModel):
     notify_on_complete: bool = True
 
 
+class CaptureConfig(BaseModel):
+    """Settings for multi-source URL adapters and drop-folder watching."""
+
+    allow_articles: bool = True
+    drop_folder: Path = Path("./data/drop")
+    drop_poll_sec: float = Field(default=10.0, ge=1.0)
+
+
 class TaxonomyConfig(BaseModel):
     """Allowed categories, seed concepts, and alias normalization."""
 
@@ -122,6 +130,7 @@ class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
+    capture: CaptureConfig = Field(default_factory=CaptureConfig)
     taxonomy: TaxonomyConfig = Field(default_factory=TaxonomyConfig)
     secrets: EnvSecrets = Field(default_factory=EnvSecrets)
 
@@ -148,6 +157,10 @@ class AppConfig(BaseModel):
     @property
     def resolved_lock_path(self) -> Path:
         return self.resolved_db_path.parent / "worker.lock"
+
+    @property
+    def resolved_drop_dir(self) -> Path:
+        return self.resolve_path(self.capture.drop_folder)
 
     @property
     def resolved_cookies_file(self) -> Path | None:

@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
+from reel_mind.capture.adapters import parse_source_url
 from reel_mind.storage.db import ReelDatabase
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,11 @@ class DropScanResult:
     duplicates: int
 
 
-def _extract_drop_file(text: str) -> tuple[list[tuple[str, str]], str]:
+def _extract_drop_file(
+    text: str,
+    *,
+    allow_articles: bool = False,
+) -> tuple[list[tuple[str, str]], str]:
     """Return ([(item_id, canonical_url)], remaining_note)."""
     found: list[tuple[str, str]] = []
     seen_ids: set[str] = set()
@@ -33,7 +37,7 @@ def _extract_drop_file(text: str) -> tuple[list[tuple[str, str]], str]:
     for match in URL_FINDER_RE.finditer(text):
         raw = match.group(0).rstrip(".,!?:;\"'")
         try:
-            ref = DEFAULT_SOURCE_REGISTRY.parse_url(raw)
+            ref = parse_source_url(raw, allow_articles=allow_articles)
         except ValueError:
             continue
         if ref.item_id not in seen_ids:
@@ -56,6 +60,7 @@ def scan_drop_folder(
     *,
     archive_processed: bool = True,
     max_retries: int = 3,
+    allow_articles: bool = False,
 ) -> DropScanResult:
     """Scan drop_dir once, enqueue supported URLs, and move handled files to processed/."""
     drop_dir.mkdir(parents=True, exist_ok=True)
@@ -71,7 +76,7 @@ def scan_drop_folder(
             content = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        refs, note = _extract_drop_file(content)
+        refs, note = _extract_drop_file(content, allow_articles=allow_articles)
         if not refs:
             continue
         files_processed += 1
@@ -108,11 +113,17 @@ def watch_drop_loop(
     *,
     interval_sec: float = 5.0,
     max_retries: int = 3,
+    allow_articles: bool = False,
 ) -> None:
     """Poll drop_dir continuously until KeyboardInterrupt."""
     logger.info("Watching drop folder %s (interval=%.1fs)", drop_dir, interval_sec)
     while True:
-        res = scan_drop_folder(drop_dir, db, max_retries=max_retries)
+        res = scan_drop_folder(
+            drop_dir,
+            db,
+            max_retries=max_retries,
+            allow_articles=allow_articles,
+        )
         if res.urls_enqueued:
             logger.info("Drop folder queued %d items", res.urls_enqueued)
         time.sleep(interval_sec)

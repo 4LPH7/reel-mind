@@ -45,6 +45,11 @@ telegram:
   poll_timeout_sec: 30
   notify_on_complete: true
 
+capture:
+  allow_articles: true             # Accept general web/blog/doc URLs alongside IG & YouTube
+  drop_folder: "./data/drop"
+  drop_poll_sec: 10.0
+
 taxonomy:
   categories:
     - DevTools

@@ -71,13 +71,14 @@ uv run reel-mind import-export path\to\saved_posts.json
 uv run reel-mind add "https://www.instagram.com/reel/C9SEsmYCx_M/" --note "homelab"
 uv run reel-mind process [--limit 10] [--retry-failed]
 
-# Always-on service (webhook + dashboard + Telegram long-poller + single worker)
+# Always-on service (webhook + dashboard + Telegram + drop watcher + worker)
 uv run reel-mind run --host 127.0.0.1 --port 8787
 uv run reel-mind serve --host 100.x.y.z --port 8787
+uv run reel-mind tray --host 127.0.0.1 --port 8787
 # Open http://127.0.0.1:8787/dashboard for keyboard triage & queue monitor
 
-# Drop-folder watcher & backups
-uv run reel-mind watch-drop --once        # Imports .txt/.md/.url drops (IG + YouTube)
+# Drop-folder watcher & backups (supports Instagram, YouTube/Shorts, and Web Articles)
+uv run reel-mind watch-drop --once        # Imports .txt/.md/.url drops
 uv run reel-mind backup                   # Secret-free SQLite-safe zip in data/backups/
 uv run reel-mind restore <zip> --force
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
+from reel_mind.capture.adapters import parse_source_url
 from reel_mind.config import AppConfig
 from reel_mind.storage.db import ReelDatabase
 from reel_mind.storage.vault_writer import patch_note_user_note
@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 URL_CANDIDATE_RE = re.compile(r"https?://[^\s<>\]\)]+")
 
 
-def extract_urls_and_note(text: str) -> tuple[list[str], str]:
-    """Extract Instagram URLs and treat remaining non-URL text as user_note."""
+def extract_urls_and_note(text: str, *, allow_articles: bool = False) -> tuple[list[str], str]:
+    """Extract supported URLs and treat remaining non-URL text as user_note."""
     if not text:
         return [], ""
     urls: list[str] = []
@@ -29,7 +29,7 @@ def extract_urls_and_note(text: str) -> tuple[list[str], str]:
     for match in URL_CANDIDATE_RE.finditer(text):
         raw = match.group(0).rstrip(".,!?:;\"'")
         try:
-            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(raw)
+            parsed = parse_source_url(raw, allow_articles=allow_articles)
         except ValueError:
             continue
         if parsed.canonical_url not in urls:
@@ -107,7 +107,8 @@ class TelegramPoller:
             return
 
         text = str(message.get("text") or message.get("caption") or "").strip()
-        urls, note = extract_urls_and_note(text)
+        allow_articles = self.cfg.capture.allow_articles
+        urls, note = extract_urls_and_note(text, allow_articles=allow_articles)
 
         if not urls:
             reply_to = message.get("reply_to_message")
@@ -142,7 +143,7 @@ class TelegramPoller:
         last_shortcode = ""
         queued_shortcodes: list[str] = []
         for url in urls:
-            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(url)
+            parsed = parse_source_url(url, allow_articles=allow_articles)
             last_shortcode = parsed.item_id
             inserted = self.db.enqueue_reel(
                 parsed.item_id,

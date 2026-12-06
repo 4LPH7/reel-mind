@@ -13,7 +13,8 @@ from fastapi import FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
-from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
+from reel_mind.capture.adapters import parse_source_url
+from reel_mind.capture.drop_watcher import scan_drop_folder
 from reel_mind.config import AppConfig
 from reel_mind.ingest.url_utils import SHORTCODE_RE
 from reel_mind.interfaces.dashboard import render_dashboard_html
@@ -72,6 +73,7 @@ def create_app(
     db: ReelDatabase | None = None,
     runner: PipelineRunner | None = None,
     enable_telegram: bool = False,
+    enable_drop_watcher: bool = False,
 ) -> FastAPI:
     """Create FastAPI application with race-free single-worker ThreadPoolExecutor."""
     active_db = db or ReelDatabase(cfg.resolved_db_path)
@@ -129,19 +131,40 @@ def create_app(
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reel-worker")
         task = asyncio.create_task(worker_loop(executor, wake_event))
         tg_task: asyncio.Task[Any] | None = None
+        drop_task: asyncio.Task[Any] | None = None
         if enable_telegram:
             from reel_mind.capture.telegram import TelegramPoller
 
             poller = TelegramPoller(cfg, active_db, wake_event=wake_event)
             tg_task = asyncio.create_task(poller.run_forever())
+        if enable_drop_watcher:
+
+            async def _drop_loop() -> None:
+                while not state["stop_requested"]:
+                    try:
+                        res = await asyncio.to_thread(
+                            scan_drop_folder,
+                            cfg.resolved_drop_dir,
+                            active_db,
+                            max_retries=cfg.worker.max_job_retries,
+                            allow_articles=cfg.capture.allow_articles,
+                        )
+                        if res.urls_enqueued:
+                            wake_event.set()
+                    except Exception:
+                        logger.exception("Drop watcher loop error")
+                    await asyncio.sleep(cfg.capture.drop_poll_sec)
+
+            drop_task = asyncio.create_task(_drop_loop())
         try:
             yield
         finally:
             state["stop_requested"] = True
             wake_event.set()
-            if tg_task is not None:
-                tg_task.cancel()
-                await asyncio.gather(tg_task, return_exceptions=True)
+            for bg_task in (tg_task, drop_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    await asyncio.gather(bg_task, return_exceptions=True)
             await task
             executor.shutdown(wait=True)
 
@@ -167,7 +190,7 @@ def create_app(
     ) -> IngestResponse:
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
         try:
-            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(payload.url)
+            parsed = parse_source_url(payload.url, allow_articles=cfg.capture.allow_articles)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

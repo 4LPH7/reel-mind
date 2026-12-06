@@ -9,7 +9,7 @@ from pathlib import Path
 
 import uvicorn
 
-from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
+from reel_mind.capture.adapters import parse_source_url
 from reel_mind.capture.drop_watcher import scan_drop_folder, watch_drop_loop
 from reel_mind.config import load_config
 from reel_mind.ingest.import_export import import_saved_posts_json
@@ -18,6 +18,7 @@ from reel_mind.intelligence.feedback import (
     find_low_signal_recommendations,
     sync_feedback_from_vault,
 )
+from reel_mind.interfaces.tray import launch_windows_tray
 from reel_mind.knowledge.concepts import (
     find_duplicate_concepts,
     merge_concepts,
@@ -67,8 +68,8 @@ def _build_parser() -> argparse.ArgumentParser:
     imp = sub.add_parser("import-export", help="Import Instagram saved_posts.json")
     imp.add_argument("json_path", type=Path, help="Path to saved_posts.json")
 
-    add = sub.add_parser("add", help="Queue an Instagram or YouTube/Shorts URL")
-    add.add_argument("url", help="Instagram Reel/Post or YouTube/Shorts URL")
+    add = sub.add_parser("add", help="Queue an Instagram, YouTube/Shorts, or Article URL")
+    add.add_argument("url", help="Instagram, YouTube/Shorts, or web article URL")
     add.add_argument("--note", default="", help="Optional context on why you saved it")
 
     drop = sub.add_parser("watch-drop", help="Import links from a drop folder (.txt/.md/.url)")
@@ -91,9 +92,16 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1", help="Bind address (e.g. Tailscale IP)")
     serve.add_argument("--port", type=int, default=8787, help="Port to listen on")
 
-    run_cmd = sub.add_parser("run", help="Run background service (webhook + Telegram + worker)")
+    run_cmd = sub.add_parser(
+        "run",
+        help="Run background service (webhook + dashboard + Telegram + drop watcher + worker)",
+    )
     run_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
     run_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
+
+    tray_cmd = sub.add_parser("tray", help="Launch Windows system tray companion + background run")
+    tray_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
+    tray_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
 
     search = sub.add_parser("search", help="Hybrid or FTS5 search across processed Reels")
     search.add_argument("query", help="Search keywords")
@@ -231,7 +239,7 @@ def app(argv: list[str] | None = None) -> int:
 
     if args.command == "add":
         try:
-            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(args.url)
+            parsed = parse_source_url(args.url, allow_articles=cfg.capture.allow_articles)
         except ValueError as exc:
             print(f"Invalid URL: {exc}", file=sys.stderr)
             return 2
@@ -247,15 +255,24 @@ def app(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "watch-drop":
-        drop_dir = args.dir or (cfg.resolved_db_path.parent / "drop")
+        drop_dir = args.dir or cfg.resolved_drop_dir
         if args.once:
             res = scan_drop_folder(
-                drop_dir, db, max_retries=cfg.worker.max_job_retries
+                drop_dir,
+                db,
+                max_retries=cfg.worker.max_job_retries,
+                allow_articles=cfg.capture.allow_articles,
             )
             print(json.dumps(res.__dict__, indent=2))
             return 0
         try:
-            watch_drop_loop(drop_dir, db, max_retries=cfg.worker.max_job_retries)
+            watch_drop_loop(
+                drop_dir,
+                db,
+                interval_sec=cfg.capture.drop_poll_sec,
+                max_retries=cfg.worker.max_job_retries,
+                allow_articles=cfg.capture.allow_articles,
+            )
         except KeyboardInterrupt:
             return 0
         return 0
@@ -295,14 +312,23 @@ def app(argv: list[str] | None = None) -> int:
 
     if args.command in {"serve", "run"}:
         enable_tg = args.command == "run" or cfg.telegram.enabled
+        enable_drop = args.command == "run"
         try:
             with SingleInstanceLock(cfg.resolved_lock_path):
-                web_app = create_app(cfg, db=db, enable_telegram=enable_tg)
+                web_app = create_app(
+                    cfg,
+                    db=db,
+                    enable_telegram=enable_tg,
+                    enable_drop_watcher=enable_drop,
+                )
                 uvicorn.run(web_app, host=args.host, port=args.port)
         except InstanceAlreadyRunningError as exc:
             print(str(exc), file=sys.stderr)
             return 1
         return 0
+
+    if args.command == "tray":
+        return launch_windows_tray(Path(args.config).resolve(), host=args.host, port=args.port)
 
     if args.command == "search":
         if args.mode == "fts":

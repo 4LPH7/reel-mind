@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import re
+import socket
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from reel_mind.ingest.url_utils import parse_instagram_url
 
@@ -90,6 +93,74 @@ class YouTubeAdapter:
         )
 
 
+TRACKING_QUERY_PREFIXES = ("utm_", "fbclid", "gclid", "mc_", "ref")
+BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
+
+
+def is_public_http_host(host: str) -> bool:
+    """Reject loopback, private, link-local, and metadata hosts to prevent SSRF."""
+    low = host.strip().lower().rstrip(".")
+    if not low or low == "localhost" or low.endswith(BLOCKED_HOST_SUFFIXES):
+        return False
+    try:
+        ip = ipaddress.ip_address(low)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(low, None, proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            ip = ipaddress.ip_address(addr)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+    except OSError:
+        # DNS may be unavailable in offline tests; lexical checks still passed.
+        return "." in low
+    return True
+
+
+class ArticleAdapter:
+    """Adapter for general web articles, blog posts, and documentation URLs."""
+
+    name = "article"
+
+    def parse(self, raw_url: str) -> SourceReference:
+        candidate = raw_url.strip()
+        if not candidate:
+            raise ValueError("Empty URL")
+        parsed = urlparse(candidate)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
+        host = parsed.netloc.lower().split(":", 1)[0]
+        if not is_public_http_host(host):
+            raise ValueError(f"Blocked or non-public article host: {host!r}")
+
+        kept_params = [
+            (k, v)
+            for k, v in parse_qs(parsed.query, keep_blank_values=False).items()
+            if not k.lower().startswith(TRACKING_QUERY_PREFIXES)
+        ]
+        clean_query = urlencode(sorted(kept_params), doseq=True)
+        canonical = urlunparse(
+            (
+                parsed.scheme.lower(),
+                parsed.netloc.lower(),
+                parsed.path or "/",
+                "",
+                clean_query,
+                "",
+            )
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+        return SourceReference(
+            source_type="article",
+            item_id=f"art_{digest}",
+            canonical_url=canonical,
+            kind="article",
+        )
+
+
 class SourceRegistry:
     """Resolves URLs across registered capture source adapters."""
 
@@ -106,3 +177,12 @@ class SourceRegistry:
 
 
 DEFAULT_SOURCE_REGISTRY = SourceRegistry()
+ALL_SOURCE_REGISTRY = SourceRegistry(
+    [InstagramAdapter(), YouTubeAdapter(), ArticleAdapter()]
+)
+
+
+def parse_source_url(raw_url: str, *, allow_articles: bool = False) -> SourceReference:
+    """Parse URL using social adapters and optionally general web articles."""
+    reg = ALL_SOURCE_REGISTRY if allow_articles else DEFAULT_SOURCE_REGISTRY
+    return reg.parse_url(raw_url)

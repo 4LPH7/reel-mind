@@ -16,6 +16,7 @@ from reel_mind.config import AppConfig
 from reel_mind.intelligence.feedback import format_feedback_examples
 from reel_mind.knowledge.concepts import refresh_concept_dashboards
 from reel_mind.notifications import Notifier
+from reel_mind.pipeline.article_fetcher import fetch_article
 from reel_mind.pipeline.classifier import ReelClassifier
 from reel_mind.pipeline.fetcher import (
     FetchError,
@@ -124,35 +125,61 @@ class PipelineRunner:
         stop_hb, hb_thread = self._start_heartbeat(shortcode)
 
         try:
-            if respect_rate_limit:
-                wait_sec = self.db.reserve_fetch_slot(
-                    self.cfg.fetcher.min_delay_sec,
-                    self.cfg.fetcher.max_delay_sec,
-                )
-                if wait_sec > 0:
-                    time.sleep(wait_sec)
-
-            fetched = fetch_reel(record.url, shortcode, work_dir, self.cfg)
-            transcript = self.transcriber.transcribe(fetched.audio_path)
-
-            vision_text = ""
-            signal = "speech" if transcript.text else "caption_only"
-            if (
-                self.cfg.vision_fallback.enabled
-                and len(transcript.text) < self.cfg.vision_fallback.min_transcript_chars
-            ):
-                video_path = download_video_for_vision(record.url, shortcode, work_dir, self.cfg)
-                if video_path is not None:
-                    frames = extract_keyframes(
-                        video_path,
-                        work_dir / "frames",
-                        duration_sec=fetched.duration_sec,
-                        positions=self.cfg.vision_fallback.frame_positions,
+            if shortcode.startswith("art_"):
+                article = fetch_article(record.url, shortcode)
+                caption_text = article.description or article.title
+                prompt_transcript = article.text
+                combined_transcript = article.text
+                vision_text = ""
+                signal = "article"
+                creator = article.domain
+                saved_at = record.saved_at
+                has_thumbnail = False
+            else:
+                if respect_rate_limit:
+                    wait_sec = self.db.reserve_fetch_slot(
+                        self.cfg.fetcher.min_delay_sec,
+                        self.cfg.fetcher.max_delay_sec,
                     )
-                    if frames:
-                        vision_text = self.vision.describe_frames(frames)
-                        if vision_text:
-                            signal = "vision" if not transcript.text else "speech+vision"
+                    if wait_sec > 0:
+                        time.sleep(wait_sec)
+
+                fetched = fetch_reel(record.url, shortcode, work_dir, self.cfg)
+                transcript = self.transcriber.transcribe(fetched.audio_path)
+
+                vision_text = ""
+                signal = "speech" if transcript.text else "caption_only"
+                if (
+                    self.cfg.vision_fallback.enabled
+                    and len(transcript.text) < self.cfg.vision_fallback.min_transcript_chars
+                ):
+                    video_path = download_video_for_vision(
+                        record.url, shortcode, work_dir, self.cfg
+                    )
+                    if video_path is not None:
+                        frames = extract_keyframes(
+                            video_path,
+                            work_dir / "frames",
+                            duration_sec=fetched.duration_sec,
+                            positions=self.cfg.vision_fallback.frame_positions,
+                        )
+                        if frames:
+                            vision_text = self.vision.describe_frames(frames)
+                            if vision_text:
+                                signal = "vision" if not transcript.text else "speech+vision"
+
+                caption_text = fetched.caption
+                prompt_transcript = (
+                    transcript.format_timestamped()
+                    if hasattr(transcript, "format_timestamped")
+                    else transcript.text
+                )
+                combined_transcript = "\n\n".join(
+                    part for part in (transcript.text, vision_text) if part.strip()
+                )
+                saved_at = record.saved_at or fetched.upload_date
+                creator = fetched.creator or record.creator
+                has_thumbnail = fetched.has_thumbnail
 
             vault_dir = self.cfg.resolved_vault_dir
             canonical = collect_canonical_concepts(
@@ -160,14 +187,9 @@ class PipelineRunner:
                 seed_concepts=self.cfg.taxonomy.seed_concepts,
                 max_concepts=self.cfg.llm.max_injected_concepts,
             )
-            prompt_transcript = (
-                transcript.format_timestamped()
-                if hasattr(transcript, "format_timestamped")
-                else transcript.text
-            )
             feedback_examples = format_feedback_examples(self.db, limit=8)
             classified = self.classifier.classify(
-                caption=fetched.caption,
+                caption=caption_text,
                 transcript=prompt_transcript,
                 vision_text=vision_text,
                 user_note=record.user_note,
@@ -175,11 +197,6 @@ class PipelineRunner:
                 feedback_examples=feedback_examples,
             )
 
-            saved_at = record.saved_at or fetched.upload_date
-            creator = fetched.creator or record.creator
-            combined_transcript = "\n\n".join(
-                part for part in (transcript.text, vision_text) if part.strip()
-            )
             rel_dicts = [r.model_dump() for r in getattr(classified, "relationships", [])]
             ev_dicts = [e.model_dump() for e in getattr(classified, "evidence", [])]
             facts = list(getattr(classified, "facts", []))
@@ -202,10 +219,10 @@ class PipelineRunner:
                 tags=classified.tags,
                 concepts=classified.concepts,
                 transcript=combined_transcript,
-                caption=fetched.caption,
+                caption=caption_text,
                 signal=signal,
                 user_note=record.user_note,
-                has_thumbnail=fetched.has_thumbnail,
+                has_thumbnail=has_thumbnail,
                 concept_aliases=self.cfg.taxonomy.concept_aliases,
                 content_type=content_type,
                 quality_score=quality_score,
@@ -236,7 +253,7 @@ class PipelineRunner:
                 evidence=ev_dicts,
                 initial_metadata=initial_snapshot,
             )
-            full_transcript = f"{fetched.caption}\n{combined_transcript}".strip()
+            full_transcript = f"{caption_text}\n{combined_transcript}".strip()
             self.db.mark_done(
                 shortcode,
                 note_path=str(note_path),

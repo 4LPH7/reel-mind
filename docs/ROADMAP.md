@@ -47,7 +47,7 @@
 - Explicit, reversible human-correction learning loop (`reel-mind feedback sync|list|approve|undo`) & non-destructive `review-low-signal` recommendations
 
 ### Phase 5 — Ecosystem & UX (Implemented)
-- Source-adapter architecture (`SourceRegistry` supporting Instagram + YouTube/Shorts + drop-folder watcher `reel-mind watch-drop`)
+- Source-adapter architecture (`SourceRegistry` supporting Instagram + YouTube/Shorts + SSRF-guarded Web Articles + drop-folder watcher `reel-mind watch-drop`, also integrated into `reel-mind run`)
 - Local web dashboard (`/dashboard`) with keyboard-driven triage (`1`/`2`/`3`/`X`/`J`/`K`), live queue monitor, hybrid search, and grounded `ask` QA (CSP + nonces + zero unsafe `innerHTML`)
 - SQLite-safe backup & restore (`reel-mind backup`, `reel-mind restore`) excluding secrets and temp files
-- Future optional polish: Windows system tray companion wrapper
+- Windows system tray companion (`reel-mind tray`)
