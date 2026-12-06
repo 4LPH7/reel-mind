@@ -272,7 +272,22 @@ def run_init(
     tg_section.setdefault("poll_timeout_sec", 30)
     tg_section.setdefault("notify_on_complete", True)
 
+    cap_section = raw_cfg.setdefault("capture", {})
+    cap_section.setdefault("allow_articles", True)
+    cap_section.setdefault("drop_folder", "./data/drop")
+    cap_section.setdefault("drop_poll_sec", 10.0)
+
+    emb_section = raw_cfg.setdefault("embeddings", {})
+    emb_section.setdefault("provider", "auto")
+    emb_section.setdefault("model", "text-embedding-3-small")
+    emb_section.setdefault("dims", 384)
+
     atomic_write_text(cfg_path, yaml.safe_dump(raw_cfg, sort_keys=False, allow_unicode=True))
+
+    drop_dir = Path(cap_section["drop_folder"])
+    if not drop_dir.is_absolute():
+        drop_dir = (base_dir / drop_dir).resolve()
+    drop_dir.mkdir(parents=True, exist_ok=True)
 
     resolved_vault = Path(chosen_vault)
     if not resolved_vault.is_absolute():

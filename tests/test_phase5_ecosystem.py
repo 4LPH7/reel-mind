@@ -113,6 +113,8 @@ def test_dashboard_html_csp_and_keyboard_triage_api(tmp_path: Path) -> None:
     )
     db = ReelDatabase(cfg.resolved_db_path)
     db.enqueue_reel("DASH1", "https://www.instagram.com/reel/DASH1/", source="cli")
+    (cfg.resolved_vault_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (cfg.resolved_vault_dir / "assets" / "DASH1.jpg").write_bytes(b"\xff\xd8\xff\xe0jpg")
     note = write_reel_note(
         cfg.resolved_vault_dir,
         shortcode="DASH1",
@@ -128,6 +130,7 @@ def test_dashboard_html_csp_and_keyboard_triage_api(tmp_path: Path) -> None:
         transcript="",
         caption="",
         signal="caption_only",
+        has_thumbnail=True,
     )
     db.mark_done("DASH1", note_path=str(note), title="Dashboard Item")
 
@@ -142,7 +145,14 @@ def test_dashboard_html_csp_and_keyboard_triage_api(tmp_path: Path) -> None:
         assert "Content-Security-Policy" in page.headers
         assert "X-Frame-Options" in page.headers
         assert page.headers["X-Frame-Options"] == "DENY"
+        assert 'style="' not in page.text
         assert "dash-sec" not in page.text
+
+        asset = client.get(
+            "/api/dashboard/assets/DASH1", headers={"X-Webhook-Secret": "dash-sec"}
+        )
+        assert asset.status_code == 200
+        assert asset.headers["X-Content-Type-Options"] == "nosniff"
 
         ov = client.get("/api/dashboard/overview", headers={"X-Webhook-Secret": "dash-sec"})
         assert ov.status_code == 200
@@ -151,8 +161,17 @@ def test_dashboard_html_csp_and_keyboard_triage_api(tmp_path: Path) -> None:
         tri = client.post(
             "/api/dashboard/triage/DASH1",
             headers={"X-Webhook-Secret": "dash-sec"},
-            json={"status": "actionable"},
+            json={"status": "trash"},
         )
         assert tri.status_code == 200
         fm = yaml.safe_load(note.read_text(encoding="utf-8").split("---\n", 2)[1])
-        assert fm["status"] == "actionable"
+        assert fm["status"] == "trash"
+
+        pruned = client.post("/api/dashboard/prune", headers={"X-Webhook-Secret": "dash-sec"})
+        assert pruned.status_code == 200
+        assert pruned.json()["deleted_notes"] == 1
+
+        retried = client.post(
+            "/api/dashboard/retry-failed", headers={"X-Webhook-Secret": "dash-sec"}
+        )
+        assert retried.status_code == 200

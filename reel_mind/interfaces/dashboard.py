@@ -112,6 +112,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .stat-label { font-size: 0.8rem; color: var(--muted); }
     .stat-value { font-size: 1.35rem; font-weight: 700; }
     .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+    .row-between { justify-content: space-between; }
+    .mt-sm { margin-block-start: 0.75rem; }
     button {
       min-block-size: 40px;
       padding: 0.45rem 0.9rem;
@@ -198,7 +200,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </section>
 
     <section id="triage-section" class="panel" aria-labelledby="triage-heading">
-      <div class="row" style="justify-content: space-between;">
+      <div class="row row-between">
         <h2 id="triage-heading">Keyboard Triage Deck (<span id="inbox-count">0</span>)</h2>
         <span class="muted">Keys: 1 Actionable · 2 Reference · 3 Archive · X Trash · J/K Nav</span>
       </div>
@@ -208,7 +210,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </section>
 
     <section id="queue-section" class="panel" aria-labelledby="queue-heading">
-      <div class="row" style="justify-content: space-between;">
+      <div class="row row-between">
         <h2 id="queue-heading">Queue Monitor</h2>
         <div class="row">
           <button id="refresh-btn" type="button">Refresh</button>
@@ -241,7 +243,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <button type="submit" class="primary">Search</button>
         <button id="ask-qa-btn" type="button">Synthesize Answer (Ask)</button>
       </form>
-      <div id="ask-results" style="margin-block-start: 0.75rem;"></div>
+      <div id="ask-results" class="mt-sm"></div>
     </section>
   </main>
 
@@ -251,6 +253,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       let secret = sessionStorage.getItem(storageKey) || "";
       let inbox = [];
       let index = 0;
+      let activeCoverUrl = "";
 
       const statusEl = document.getElementById("live-status");
       const secretInput = document.getElementById("secret-input");
@@ -303,6 +306,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         if (index < 0) index = inbox.length - 1;
         const item = inbox[index];
 
+        if (activeCoverUrl) {
+          URL.revokeObjectURL(activeCoverUrl);
+          activeCoverUrl = "";
+        }
         if (item.has_cover) {
           container.classList.add("with-cover");
           const img = el("img", {
@@ -314,13 +321,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           })
             .then((r) => (r.ok ? r.blob() : null))
             .then((blob) => {
-              if (blob) img.src = URL.createObjectURL(blob);
+              if (blob) {
+                activeCoverUrl = URL.createObjectURL(blob);
+                img.src = activeCoverUrl;
+              }
             })
             .catch(() => {});
           container.appendChild(img);
         }
 
-        const actions = el("div", { className: "row", style: "margin-block-start: 0.75rem;" }, [
+        const actions = el("div", { className: "row mt-sm" }, [
           makeTriageBtn("1: Actionable", "actionable", item.shortcode, "primary"),
           makeTriageBtn("2: Reference", "reference", item.shortcode, ""),
           makeTriageBtn("3: Archive", "archived", item.shortcode, ""),

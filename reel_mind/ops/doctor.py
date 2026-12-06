@@ -140,6 +140,23 @@ def run_doctor(cfg: AppConfig, db: ReelDatabase, *, probe_ig: bool = False) -> l
     checks.append(_check_ig_cookies(cfg, probe_ig=probe_ig))
 
     stats = db.get_stats()
+    emb_count = len(db.list_embeddings())
+    checks.append(
+        DoctorCheck(
+            "embeddings",
+            "ok",
+            f"provider={cfg.embeddings.provider}, indexed={emb_count}",
+        )
+    )
+    drop_dir = cfg.resolved_drop_dir
+    checks.append(
+        DoctorCheck(
+            "drop_dir",
+            "ok" if drop_dir.exists() else "warn",
+            f"{drop_dir} ({'exists' if drop_dir.exists() else 'will be created on run'})",
+        )
+    )
+
     auth_paused, auth_reason = db.get_auth_state()
     if auth_paused:
         checks.append(DoctorCheck("queue", "warn", f"AUTH_PAUSED ({auth_reason[:80]})"))
