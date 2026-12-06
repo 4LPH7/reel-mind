@@ -4,61 +4,78 @@ filters:
     - 'file.ext == "md"'
 
 properties:
-  title:
+  note.title:
     displayName: "Title"
-  category:
+  note.category:
     displayName: "Category"
-  status:
+  note.status:
     displayName: "Status"
-  creator:
+  note.creator:
     displayName: "Creator"
-  saved_at:
+  note.saved_at:
     displayName: "Saved"
-  tags:
+  note.tags:
     displayName: "Tags"
 
 views:
+  - type: kanban
+    name: "Workflow"
+    groupBy:
+      property: note.status
+      direction: ASC
+    groupOrder:
+      - inbox
+      - actionable
+      - reference
+      - archived
+      - trash
+    image: note.cover
+    order:
+      - note.title
+      - note.category
+      - note.creator
+
   - type: cards
     name: "Inbox (Visual Triage)"
     filters:
       and:
-        - 'status == "inbox"'
-    image: cover
+        - 'note.status == "inbox"'
+    image: note.cover
     order:
-      - title
-      - category
-      - creator
-      - saved_at
+      - note.title
+      - note.category
+      - note.creator
+      - note.saved_at
 
   - type: cards
-    name: "Triage Board (Grouped)"
-    image: cover
-    groupBy:
-      property: status
-      direction: ASC
+    name: "Unchanged for 14+ Days"
+    filters:
+      and:
+        - 'note.status == "inbox"'
+        - 'file.mtime < now() - "14 days"'
+    image: note.cover
     order:
-      - title
-      - category
-      - creator
+      - note.title
+      - note.saved_at
 
   - type: table
     name: "Actionable"
     filters:
       and:
-        - 'status == "actionable"'
+        - 'note.status == "actionable"'
     order:
-      - title
-      - category
-      - tags
-      - saved_at
+      - note.title
+      - note.category
+      - note.tags
+      - note.saved_at
 
   - type: table
     name: "Reference"
     filters:
       and:
-        - 'status == "reference"'
+        - 'note.status == "reference"'
     order:
-      - title
-      - category
-      - tags
-      - saved_at
+      - note.title
+      - note.category
+      - note.tags
+      - note.saved_at

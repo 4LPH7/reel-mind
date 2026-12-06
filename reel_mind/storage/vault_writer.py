@@ -1,4 +1,4 @@
-"""Atomic Obsidian Markdown writer, concept canonicalizer, and prune helper."""
+"""Atomic Obsidian Markdown writer, concept canonicalizer, reconcile, and prune."""
 
 from __future__ import annotations
 
@@ -26,14 +26,39 @@ WINDOWS_RESERVED_NAMES = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 
+CONCEPT_EMBED_BASE = """```base
+filters:
+  and:
+    - file.inFolder("reels")
+    - file.hasLink(this.file)
+
+views:
+  - type: cards
+    name: Related Reels
+    image: note.cover
+    order:
+      - note.title
+      - note.status
+      - note.saved_at
+```"""
+
 
 @dataclass(frozen=True)
 class PruneResult:
-    """Summary of trashed notes inspected or deleted."""
+    """Summary of trashed notes and orphaned assets inspected or deleted."""
 
     matched: list[str]
     deleted_notes: int
     deleted_assets: int
+    deleted_orphan_assets: int = 0
+
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    """Summary of DB <-> vault reconciliation."""
+
+    missing_notes: list[str]
+    orphan_assets_removed: int
 
 
 def atomic_write_text(target: Path, content: str) -> None:
@@ -129,6 +154,12 @@ def _parse_frontmatter(markdown_text: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def build_concept_note_content(concept: str) -> str:
+    """Build concept note with embedded Obsidian Base showing related Reels."""
+    stub_fm = yaml.safe_dump({"type": "concept", "title": concept}, sort_keys=False).strip()
+    return f"---\n{stub_fm}\n---\n\n# {concept}\n\n## Related Reels\n\n{CONCEPT_EMBED_BASE}\n"
+
+
 def write_reel_note(
     vault_dir: Path,
     *,
@@ -149,7 +180,7 @@ def write_reel_note(
     has_thumbnail: bool = False,
     concept_aliases: dict[str, str] | None = None,
 ) -> Path:
-    """Atomically write a Reel Markdown note and missing concept stubs."""
+    """Atomically write a Reel Markdown note and missing concept Base stubs."""
     aliases = concept_aliases or {}
     clean_shortcode = sanitize_filename_stem(shortcode, fallback="reel")
     reels_dir = vault_dir / "reels"
@@ -225,11 +256,54 @@ def write_reel_note(
     for concept in norm_concepts:
         concept_path = safe_child_path(concepts_dir, f"{concept}.md")
         if not concept_path.exists():
-            stub_fm = yaml.safe_dump({"type": "concept"}, sort_keys=False).strip()
-            stub = f"---\n{stub_fm}\n---\n\n# {concept}\n"
-            atomic_write_text(concept_path, stub)
+            atomic_write_text(concept_path, build_concept_note_content(concept))
 
     return note_path
+
+
+def patch_note_user_note(note_path: Path, user_note: str) -> bool:
+    """Attach or update '> **My Note:**' inside an existing Reel note atomically."""
+    clean = user_note.strip()
+    if not clean or not note_path.exists():
+        return False
+    text = note_path.read_text(encoding="utf-8")
+    note_line = f"> **My Note:** {clean}"
+    if re.search(r"^> \*\*My Note:\*\* .*$", text, flags=re.MULTILINE):
+        updated = re.sub(
+            r"^> \*\*My Note:\*\* .*$",
+            note_line,
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    elif "**Core Takeaway:**" in text:
+        updated = re.sub(
+            r"(\*\*Core Takeaway:\*\* [^\n]+)",
+            rf"\1\n\n{note_line}",
+            text,
+            count=1,
+        )
+    else:
+        updated = f"{text.rstrip()}\n\n{note_line}\n"
+    atomic_write_text(note_path, updated)
+    return True
+
+
+def _sweep_orphan_assets(vault_dir: Path, *, dry_run: bool) -> int:
+    reels_dir = vault_dir / "reels"
+    assets_dir = vault_dir / "assets"
+    if not assets_dir.exists():
+        return 0
+    active_stems = {p.stem for p in reels_dir.glob("*.md")} if reels_dir.exists() else set()
+    removed = 0
+    for asset in sorted(assets_dir.glob("*")):
+        if not asset.is_file() or asset.name.startswith("."):
+            continue
+        if asset.stem not in active_stems:
+            if not dry_run:
+                asset.unlink(missing_ok=True)
+            removed += 1
+    return removed
 
 
 def prune_trashed(
@@ -238,36 +312,61 @@ def prune_trashed(
     db: ReelDatabase | None = None,
     dry_run: bool = True,
 ) -> PruneResult:
-    """Delete notes with frontmatter status == 'trash' and their thumbnail assets."""
+    """Delete notes with status == 'trash', mark DB rows pruned, and sweep orphan assets."""
     reels_dir = vault_dir / "reels"
     assets_dir = vault_dir / "assets"
     matched: list[str] = []
     deleted_notes = 0
     deleted_assets = 0
 
-    if not reels_dir.exists():
-        return PruneResult(matched=[], deleted_notes=0, deleted_assets=0)
+    if reels_dir.exists():
+        for md in sorted(reels_dir.glob("*.md")):
+            try:
+                fm = _parse_frontmatter(md.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            if str(fm.get("status", "")).strip().lower() != "trash":
+                continue
+            shortcode = str(fm.get("id") or md.stem)
+            matched.append(shortcode)
+            if dry_run:
+                continue
 
-    for md in sorted(reels_dir.glob("*.md")):
-        try:
-            fm = _parse_frontmatter(md.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-        if str(fm.get("status", "")).strip().lower() != "trash":
-            continue
-        shortcode = str(fm.get("id") or md.stem)
-        matched.append(shortcode)
-        if dry_run:
-            continue
+            md.unlink(missing_ok=True)
+            deleted_notes += 1
 
-        md.unlink(missing_ok=True)
-        deleted_notes += 1
+            asset = assets_dir / f"{sanitize_filename_stem(shortcode, fallback=md.stem)}.jpg"
+            if asset.exists():
+                asset.unlink(missing_ok=True)
+                deleted_assets += 1
 
-        asset = assets_dir / f"{sanitize_filename_stem(shortcode, fallback=md.stem)}.jpg"
-        if asset.exists():
-            asset.unlink(missing_ok=True)
-            deleted_assets += 1
-        if db is not None:
-            db.remove_fts(shortcode)
+    if not dry_run and db is not None and matched:
+        db.mark_pruned(matched)
 
-    return PruneResult(matched=matched, deleted_notes=deleted_notes, deleted_assets=deleted_assets)
+    orphan_removed = _sweep_orphan_assets(vault_dir, dry_run=dry_run)
+    return PruneResult(
+        matched=matched,
+        deleted_notes=deleted_notes,
+        deleted_assets=deleted_assets,
+        deleted_orphan_assets=orphan_removed,
+    )
+
+
+def reconcile_vault(
+    vault_dir: Path,
+    db: ReelDatabase,
+    *,
+    dry_run: bool = False,
+) -> ReconcileResult:
+    """Reconcile done DB rows against vault/reels/*.md and remove orphaned thumbnails."""
+    missing: list[str] = []
+    for shortcode, note_path in db.list_done_notes():
+        expected = Path(note_path) if note_path else (vault_dir / "reels" / f"{shortcode}.md")
+        if not expected.exists():
+            missing.append(shortcode)
+
+    if not dry_run and missing:
+        db.mark_missing_notes(missing)
+
+    orphan_assets = _sweep_orphan_assets(vault_dir, dry_run=dry_run)
+    return ReconcileResult(missing_notes=missing, orphan_assets_removed=orphan_assets)

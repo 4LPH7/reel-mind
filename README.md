@@ -2,7 +2,7 @@
 
 **Turn your Instagram Saved graveyard into a searchable Obsidian knowledge graph—locally, privately, and with zero subscriptions.**
 
-Reel Mind ingests your official Instagram `saved_posts.json` backlog and live Android Share Sheet shares, extracts audio/captions/thumbnails via `yt-dlp`, transcribes speech locally with `faster-whisper`, falls back to keyframe vision extraction on music-only Reels, classifies notes via an OpenAI-compatible LLM gateway (OmniRoute), and writes clean Markdown notes with `[[Concept]]` wikilinks and an Obsidian Bases triage dashboard.
+Reel Mind ingests your official Instagram `saved_posts.json` backlog, live Telegram shares (buffered up to 24h while your PC sleeps), and Android Share Sheet webhooks. It extracts audio/captions/thumbnails via `yt-dlp`, transcribes speech locally with `faster-whisper`, falls back to keyframe vision extraction on music-only Reels, classifies notes via an OpenAI-compatible LLM gateway (OmniRoute), and writes atomic Obsidian Markdown notes with `[[Concept]]` Base embeds and Kanban/Cards triage.
 
 ---
 
@@ -10,36 +10,37 @@ Reel Mind ingests your official Instagram `saved_posts.json` backlog and live An
 
 ```mermaid
 flowchart LR
-    A[Instagram saved_posts.json] --> C[SQLite state.db + FTS5]
-    B[Android Share Sheet -> POST /ingest] --> C
-    C -->|ThreadPoolExecutor| D[yt-dlp audio + thumb + caption]
+    T[Telegram Bot getUpdates] -->|durable update_id| DB[(SQLite WAL + Leases)]
+    A[Instagram saved_posts.json] --> DB
+    B[Android Share -> POST /ingest] --> DB
+    DB -->|shared rate limit + lease| WK[Single-Worker ThreadPoolExecutor]
+    WK --> D[yt-dlp audio + thumb + caption]
     D --> E[faster-whisper small int8]
     E -->|transcript < 60 chars| V[ffmpeg 4 keyframes -> Vision LLM]
     E -->|transcript >= 60 chars| F[LLM JSON Classifier]
     V --> F
     G[Top-60 vault/concepts/*.md] --> F
     F -->|atomic os.replace| H[vault/reels/<shortcode>.md]
-    F --> I[vault/concepts/<Concept>.md]
-    H --> J[Obsidian Graph + triage.base]
+    F --> I[vault/concepts/<Concept>.md + Base embed]
+    H --> J[Obsidian 1.14+ Kanban & Cards]
 ```
 
 ## Key Features
 
-- **Zero scraping / ban risk for backlogs**: Imports Meta's official Accounts Center `saved_posts.json` export, repairing Meta's UTF-8-as-latin1 mojibake and deduplicating by shortcode.
-- **Non-blocking Share Sheet webhook**: FastAPI `POST /ingest` (`202 Accepted`) verified with `X-Webhook-Secret` (`hmac.compare_digest`) and executed on a single-worker `ThreadPoolExecutor` so Whisper/yt-dlp never freeze HTTP health/status endpoints.
-- **Music-only Reel coverage**: When `faster-whisper` (`small`, `int8`, VAD enabled) returns fewer than 60 characters, `ffmpeg` extracts up to 4 keyframes (`<=768px`) for vision OCR/summarization.
-- **Cookie-aware & crash-safe**: Supports `fetcher.cookies_file` (burner IG account), halts batch runs cleanly on `auth_expired` without burning the queue, recovers stale `processing` rows on startup, deletes temp media in `finally:`, and writes notes atomically via `os.replace()`.
-- **Graph anti-fragmentation**: Injects the top 60 most-linked concepts from `vault/concepts/` (plus `seed_concepts` and `concept_aliases`) into the classifier prompt.
-- **Single source of truth for triage**: Obsidian frontmatter (`inbox | actionable | reference | archived | trash`) owns triage; `vault/triage.base` renders visual Cards & grouped views, and `reel-mind prune` cleans up trashed notes and thumbnails.
-- **Instant local search**: SQLite FTS5 (`reels_fts`) indexes titles, takeaways, captions, transcripts, and tags for `reel-mind search` and `GET /search`.
+- **Capture even when PC sleeps**: Durable Telegram Bot API long-polling (`update_id` persisted in SQLite) retrieves Reels sent while offline (within Telegram's 24h retention window). Attach notes via caption or by replying directly to the bot's acknowledgement message.
+- **Zero-friction setup & ops**: `reel-mind init` wizard, `reel-mind doctor` health checks, `reel-mind autostart install` (Windows Task Scheduler), and single-instance locking (`data/worker.lock`).
+- **Crash-safe & reliable**: SQLite schema migrations, processing leases + heartbeats, exponential backoff (`retry_wait`) + `dead_letter`, cross-process shared rate limiting, persisted `auth_paused` state, and atomic `os.replace()` note writes.
+- **Music-only Reel coverage**: Conditional 4-frame `ffmpeg` keyframe extraction + OmniRoute vision OCR when speech `< 60` chars.
+- **Obsidian-first triage & graph**: `vault/triage.base` includes a native **Workflow Kanban** (`1.14+`), **Inbox Cards** (`1.9+`), and **Unchanged for 14+ Days** stale inbox view. Concept pages embed `this.file` Base cards listing linked Reels.
 
 ---
 
 ## Prerequisites
 
-- **Python 3.12 / 3.13** managed automatically via [`uv`](https://docs.astral.sh/uv/) (`.python-version` pins `3.12`)
+- **Python 3.12 / 3.13** managed via [`uv`](https://docs.astral.sh/uv/) (`.python-version` pins `3.12`)
 - **`ffmpeg`** on `PATH`
-- An OpenAI-compatible LLM endpoint (configured for local **OmniRoute** at `http://127.0.0.1:20128/v1`, or any OpenAI-compatible `/v1` endpoint)
+- **Obsidian 1.9+** baseline (`Cards`/`Table` views), **Obsidian 1.14+** for drag-and-drop **Kanban** triage
+- OpenAI-compatible LLM endpoint (e.g. local **OmniRoute** at `http://127.0.0.1:20128/v1`)
 
 ## Quick Start
 
@@ -48,48 +49,37 @@ git clone https://github.com/4LPH7/reel-mind.git
 cd reel-mind
 
 uv sync --extra dev
-Copy-Item .env.example .env
-```
-
-Edit `.env`:
-
-```dotenv
-OMNIROUTE_BASE_URL=http://127.0.0.1:20128/v1
-OMNIROUTE_API_KEY=your-api-key
-OMNIROUTE_MODEL=hive-fast
-OMNIROUTE_VISION_MODEL=
-REEL_MIND_WEBHOOK_SECRET=generate-a-long-random-secret
+uv run reel-mind init
+uv run reel-mind doctor
 ```
 
 > [!TIP]
-> Instagram aggressively gates unauthenticated `yt-dlp` requests. Export `cookies.txt` from a secondary/burner Instagram account to `./data/ig_cookies.txt` and set `fetcher.cookies_file: "./data/ig_cookies.txt"` in `config.yaml`.
+> For large Instagram backlogs, export cookies from a burner account into `./data/ig_cookies.txt` and set `fetcher.cookies_file: "./data/ig_cookies.txt"` in `config.yaml`.
 
 ---
 
 ## CLI Reference
 
 ```powershell
-# 1. Import Meta Accounts Center saved_posts.json
+# Setup, diagnostics & background autostart
+uv run reel-mind init
+uv run reel-mind doctor [--probe-ig]
+uv run reel-mind autostart install        # install | uninstall | status
+
+# Capture & batch processing
 uv run reel-mind import-export path\to\saved_posts.json
+uv run reel-mind add "https://www.instagram.com/reel/C9SEsmYCx_M/" --note "homelab"
+uv run reel-mind process [--limit 10] [--retry-failed]
 
-# 2. Queue a single Reel or Post manually
-uv run reel-mind add "https://www.instagram.com/reel/C9SEsmYCx_M/" --note "try for homelab"
-
-# 3. Process queued Reels (crash-safe, jittered 3.5-6.5s delay)
-uv run reel-mind process --limit 10
-uv run reel-mind process --retry-failed --error-code rate_limited
-
-# 4. Full-text search across transcripts and takeaways
-uv run reel-mind search "reverse proxy"
-
-# 5. Start FastAPI webhook (bind to your Tailscale IP for mobile sharing)
+# Always-on service (webhook + Telegram long-poller + single worker)
+uv run reel-mind run --host 127.0.0.1 --port 8787
 uv run reel-mind serve --host 100.x.y.z --port 8787
 
-# 6. Prune notes marked `status: trash` in Obsidian (and their thumbnails)
-uv run reel-mind prune --dry-run
-uv run reel-mind prune
-
-# 7. Inspect queue counts
+# Recovery, maintenance & search
+uv run reel-mind auth status             # status | resume (after refreshing cookies)
+uv run reel-mind search "reverse proxy"
+uv run reel-mind prune --dry-run         # Deletes status: trash notes + orphan thumbnails
+uv run reel-mind reconcile --dry-run     # Syncs deleted notes & orphan thumbnails
 uv run reel-mind stats
 ```
 
@@ -99,68 +89,35 @@ All endpoints except `/health` require `X-Webhook-Secret: <REEL_MIND_WEBHOOK_SEC
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Queue pending count, worker active flag, auth-paused status |
+| `GET` | `/health` | Queue pending/retry counts, worker active flag, `auth_paused` state |
 | `POST` | `/ingest` | Enqueue `{ "url": "...", "note": "..." }`; returns `202 Accepted` |
-| `GET` | `/reels/{shortcode}` | Check `ingest_status`, `error_code`, and generated `note_path` |
+| `POST` | `/auth/resume` | Clear persisted `auth_paused` flag after cookie refresh |
+| `GET` | `/reels/{shortcode}` | Check `ingest_status`, `error_code`, `retry_count`, and `note_path` |
 | `GET` | `/search?q=...&limit=10` | Query SQLite FTS5 index |
+
+## Telegram Capture Setup
+
+1. Create a bot with `@BotFather` and copy the token into `.env` (`TELEGRAM_BOT_TOKEN=...`).
+2. Get your numeric user/chat ID (e.g. via `@userinfobot`) and add it to `telegram.allowed_chat_ids` in `config.yaml` (set `telegram.enabled: true`).
+3. Start `uv run reel-mind run` (or `reel-mind autostart install`).
+4. Share any Reel link to your bot—add a caption in the same message, or reply directly to the bot's acknowledgement message to attach a note later.
 
 ## Android Share Sheet Setup (HTTP Shortcuts)
 
-1. Install **HTTP Shortcuts** on Android and connect your phone & PC over LAN or Tailscale.
-2. Create a **POST** shortcut targeting `http://<TAILSCALE_IP>:8787/ingest`.
-3. Add headers:
-   - `X-Webhook-Secret: <REEL_MIND_WEBHOOK_SECRET>`
-   - `Content-Type: application/json`
-4. Enable **Receive from Share Sheet** (`text/plain` -> variable `{url}`) and set the JSON body:
-   ```json
-   {"url": "{url}", "note": ""}
-   ```
-5. In Instagram, tap **Share -> HTTP Shortcuts -> Save to Reel Mind**.
-
-## Obsidian Vault & Triage Workflow
-
-Open `./vault` as a vault in **Obsidian** (1.9+ with core **Bases** enabled) and open `triage.base`:
-
-- **Inbox (Visual Triage)**: Cards view with Reel thumbnails (`status == "inbox"`).
-- **Triage Board (Grouped)**: Cards grouped by `status` (`inbox`, `actionable`, `reference`, `archived`, `trash`).
-- **Actionable / Reference**: Filtered table views for keepers.
-- Change `status` to `trash` on junk notes, then run `uv run reel-mind prune`.
+1. Connect phone & PC over LAN or Tailscale.
+2. Create a **POST** shortcut to `http://<TAILSCALE_IP>:8787/ingest` with headers `X-Webhook-Secret` and `Content-Type: application/json`.
+3. Enable **Receive from Share Sheet** (`text/plain` -> `{url}`) with body `{"url": "{url}", "note": ""}`.
 
 ---
 
-## Project Structure
+## Development & Roadmap
 
-```text
-reel-mind/
-├── config.yaml                  # Paths, Whisper, vision fallback, LLM & taxonomy config
-├── pyproject.toml               # uv / hatchling package & dependencies
-├── reel_mind/
-│   ├── cli.py                   # CLI entrypoint (`reel-mind`)
-│   ├── config.py                # Typed Pydantic settings + .env overrides
-│   ├── ingest/
-│   │   ├── url_utils.py         # Instagram URL canonicalizer (/reel/, /p/, /tv/)
-│   │   ├── import_export.py     # Meta saved_posts.json parser + mojibake repair
-│   │   └── webhook.py           # FastAPI server + ThreadPoolExecutor worker
-│   ├── pipeline/
-│   │   ├── fetcher.py           # yt-dlp audio/thumbnail wrapper + error taxonomy
-│   │   ├── transcriber.py       # faster-whisper lazy STT wrapper
-│   │   ├── vision.py            # ffmpeg keyframe extractor + Vision LLM client
-│   │   ├── classifier.py        # JSON-mode LLM classifier + canonical concept reuse
-│   │   └── runner.py            # Crash-safe batch orchestrator
-│   └── storage/
-│       ├── db.py                # SQLite WAL state store + FTS5 index
-│       └── vault_writer.py      # Atomic Markdown notes, concept stubs & prune
-├── tests/                       # Offline unit & integration test suite
-└── vault/
-    └── triage.base              # Obsidian Bases Cards + Table triage dashboard
-```
-
-## Development & Tests
-
-```powershell
-uv run pytest -v
-uv run ruff check .
-```
+- Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Tests & Lint:
+  ```powershell
+  uv run pytest -v
+  uv run ruff check .
+  ```
 
 ## License
 

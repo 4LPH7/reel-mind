@@ -1,6 +1,6 @@
 [project]
 name = "reel-mind"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local Instagram Saved & Share Sheet pipeline to an Obsidian knowledge graph"
 readme = "README.md"
 license = { text = "MIT" }

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from pathlib import Path
 
@@ -14,9 +13,14 @@ from reel_mind.config import load_config
 from reel_mind.ingest.import_export import import_saved_posts_json
 from reel_mind.ingest.url_utils import parse_instagram_url
 from reel_mind.ingest.webhook import create_app
+from reel_mind.logging_utils import configure_logging
+from reel_mind.ops.autostart import autostart_status, install_autostart, uninstall_autostart
+from reel_mind.ops.doctor import run_doctor
+from reel_mind.ops.init_wizard import run_init
+from reel_mind.ops.lock import InstanceAlreadyRunningError, SingleInstanceLock
 from reel_mind.pipeline.runner import PipelineRunner
 from reel_mind.storage.db import ReelDatabase
-from reel_mind.storage.vault_writer import prune_trashed
+from reel_mind.storage.vault_writer import prune_trashed, reconcile_vault
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -29,6 +33,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    init_cmd = sub.add_parser("init", help="Interactive setup wizard")
+    init_cmd.add_argument("--non-interactive", action="store_true", help="Accept defaults/flags")
+    init_cmd.add_argument("--vault-dir", default=None, help="Target Obsidian vault folder")
+    init_cmd.add_argument("--omniroute-url", default=None, help="OmniRoute /v1 base URL")
+    init_cmd.add_argument("--model", default=None, help="Default LLM model or combo")
+
+    doc_cmd = sub.add_parser("doctor", help="Check dependencies, DB, vault, and services")
+    doc_cmd.add_argument("--probe-ig", action="store_true", help="Dry-probe Instagram cookies")
+
+    auto_cmd = sub.add_parser("autostart", help="Manage Windows Task Scheduler worker")
+    auto_cmd.add_argument("action", choices=["install", "uninstall", "status"])
+
+    auth_cmd = sub.add_parser("auth", help="Inspect or resume paused Instagram auth state")
+    auth_cmd.add_argument("action", choices=["status", "resume"])
+
     imp = sub.add_parser("import-export", help="Import Instagram saved_posts.json")
     imp.add_argument("json_path", type=Path, help="Path to saved_posts.json")
 
@@ -38,23 +57,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     proc = sub.add_parser("process", help="Process queued Reels into the Obsidian vault")
     proc.add_argument("--limit", type=int, default=None, help="Max items to process")
-    proc.add_argument("--retry-failed", action="store_true", help="Requeue failed items first")
+    proc.add_argument("--retry-failed", action="store_true", help="Requeue failed/dead items")
     proc.add_argument("--error-code", default=None, help="Filter --retry-failed by error_code")
 
-    serve = sub.add_parser("serve", help="Run FastAPI webhook server for Android Share Sheet")
+    serve = sub.add_parser("serve", help="Run FastAPI webhook server")
     serve.add_argument("--host", default="127.0.0.1", help="Bind address (e.g. Tailscale IP)")
     serve.add_argument("--port", type=int, default=8787, help="Port to listen on")
+
+    run_cmd = sub.add_parser("run", help="Run background service (webhook + Telegram + worker)")
+    run_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
+    run_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
 
     search = sub.add_parser("search", help="Full-text search across processed Reels")
     search.add_argument("query", help="Search keywords")
     search.add_argument("--limit", type=int, default=10, help="Max results")
 
-    prune = sub.add_parser("prune", help="Delete notes marked status: trash and their assets")
+    prune = sub.add_parser("prune", help="Delete notes marked status: trash and orphan assets")
     prune.add_argument(
         "--dry-run",
         action="store_true",
         help="List matching notes without deleting",
     )
+
+    rec = sub.add_parser("reconcile", help="Sync DB with missing Obsidian notes and orphan assets")
+    rec.add_argument("--dry-run", action="store_true", help="Report drift without mutating")
 
     sub.add_parser("stats", help="Show queue counts from state.db")
     return parser
@@ -65,13 +91,60 @@ def app(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    if args.command == "init":
+        res = run_init(
+            args.config,
+            non_interactive=args.non_interactive,
+            vault_dir=args.vault_dir,
+            omniroute_url=args.omniroute_url,
+            model=args.model,
+        )
+        print(
+            json.dumps(
+                {
+                    "config": str(res.config_path),
+                    "env": str(res.env_path),
+                    "vault": str(res.vault_dir),
+                    "ffmpeg": res.ffmpeg_found,
+                    "omniroute_models": res.omniroute_models,
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     cfg = load_config(args.config)
+    configure_logging(cfg.resolved_logs_dir, verbose=args.verbose)
     db = ReelDatabase(cfg.resolved_db_path)
+
+    if args.command == "doctor":
+        checks = run_doctor(cfg, db, probe_ig=args.probe_ig)
+        has_fail = False
+        for chk in checks:
+            print(f"[{chk.status.upper():4s}] {chk.name:10s} {chk.detail}")
+            if chk.status == "fail":
+                has_fail = True
+        return 1 if has_fail else 0
+
+    if args.command == "autostart":
+        cfg_path = Path(args.config).resolve()
+        if args.action == "install":
+            ok, detail = install_autostart(cfg.base_dir, cfg_path)
+        elif args.action == "uninstall":
+            ok, detail = uninstall_autostart()
+        else:
+            ok, detail = autostart_status()
+        print(detail)
+        return 0 if ok else 1
+
+    if args.command == "auth":
+        if args.action == "resume":
+            db.set_auth_paused(False, "")
+            print("auth_paused cleared.")
+            return 0
+        paused, reason = db.get_auth_state()
+        print(json.dumps({"auth_paused": paused, "reason": reason}, indent=2))
+        return 0
 
     if args.command == "import-export":
         summary = import_saved_posts_json(args.json_path, db)
@@ -89,6 +162,7 @@ def app(argv: list[str] | None = None) -> int:
             parsed.canonical_url,
             source="cli",
             user_note=args.note.strip(),
+            max_retries=cfg.worker.max_job_retries,
         )
         status_msg = "queued" if inserted else "already exists"
         print(f"{parsed.shortcode}: {status_msg} ({parsed.canonical_url})")
@@ -97,15 +171,21 @@ def app(argv: list[str] | None = None) -> int:
     if args.command == "process":
         if args.retry_failed:
             reset_count = db.reset_failed(error_code=args.error_code)
-            print(f"Reset {reset_count} failed reels to pending.")
+            print(f"Reset {reset_count} failed/dead reels to pending.")
         runner = PipelineRunner(cfg, db=db)
         batch = runner.process_batch(limit=args.limit)
         print(json.dumps(batch.__dict__, indent=2))
         return 1 if batch.halted_for_auth else 0
 
-    if args.command == "serve":
-        web_app = create_app(cfg)
-        uvicorn.run(web_app, host=args.host, port=args.port)
+    if args.command in {"serve", "run"}:
+        enable_tg = args.command == "run" or cfg.telegram.enabled
+        try:
+            with SingleInstanceLock(cfg.resolved_lock_path):
+                web_app = create_app(cfg, db=db, enable_telegram=enable_tg)
+                uvicorn.run(web_app, host=args.host, port=args.port)
+        except InstanceAlreadyRunningError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         return 0
 
     if args.command == "search":
@@ -121,6 +201,11 @@ def app(argv: list[str] | None = None) -> int:
 
     if args.command == "prune":
         result = prune_trashed(cfg.resolved_vault_dir, db=db, dry_run=args.dry_run)
+        print(json.dumps(result.__dict__, indent=2))
+        return 0
+
+    if args.command == "reconcile":
+        result = reconcile_vault(cfg.resolved_vault_dir, db, dry_run=args.dry_run)
         print(json.dumps(result.__dict__, indent=2))
         return 0
 

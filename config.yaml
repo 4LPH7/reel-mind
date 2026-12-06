@@ -10,6 +10,12 @@ fetcher:
   cookies_file: null               # Recommended: "./data/ig_cookies.txt" (burner account)
   cookies_from_browser: null       # Optional fallback: "chrome" | "firefox"
 
+worker:
+  lease_sec: 300
+  max_job_retries: 3
+  base_backoff_sec: 30
+  max_backoff_sec: 3600
+
 whisper:
   model_size: "small"              # tiny | base | small | medium | large-v3-turbo
   device: "auto"                   # auto | cpu | cuda
@@ -27,6 +33,12 @@ llm:
   temperature: 0.2
   timeout_sec: 45
   max_injected_concepts: 60
+
+telegram:
+  enabled: false
+  allowed_chat_ids: []             # Add your numeric Telegram user/chat ID(s)
+  poll_timeout_sec: 30
+  notify_on_complete: true
 
 taxonomy:
   categories:

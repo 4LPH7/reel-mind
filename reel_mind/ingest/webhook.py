@@ -13,7 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from reel_mind.config import AppConfig
-from reel_mind.ingest.url_utils import parse_instagram_url
+from reel_mind.ingest.url_utils import SHORTCODE_RE, parse_instagram_url
 from reel_mind.pipeline.runner import PipelineRunner
 from reel_mind.storage.db import ReelDatabase
 
@@ -49,25 +49,45 @@ def _verify_secret(provided: str | None, expected: str) -> None:
         )
 
 
-def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
-    """Create FastAPI application with single-thread background worker."""
-    db = ReelDatabase(cfg.resolved_db_path)
-    active_runner = runner or PipelineRunner(cfg, db=db)
+def create_app(
+    cfg: AppConfig,
+    *,
+    db: ReelDatabase | None = None,
+    runner: PipelineRunner | None = None,
+    enable_telegram: bool = False,
+) -> FastAPI:
+    """Create FastAPI application with race-free single-worker ThreadPoolExecutor."""
+    active_db = db or ReelDatabase(cfg.resolved_db_path)
+    active_runner = runner or PipelineRunner(cfg, db=active_db)
 
     state: dict[str, Any] = {
         "wake_event": None,
         "worker_active": False,
         "stop_requested": False,
-        "auth_paused": False,
     }
 
     async def worker_loop(executor: ThreadPoolExecutor, wake_event: asyncio.Event) -> None:
         loop = asyncio.get_running_loop()
         while not state["stop_requested"]:
-            await wake_event.wait()
             wake_event.clear()
-            if state["stop_requested"] or state["auth_paused"]:
+            auth_paused, _ = await asyncio.to_thread(active_db.get_auth_state)
+            has_work = (not auth_paused) and await asyncio.to_thread(active_db.has_claimable_work)
+
+            if not has_work:
+                retry_delay = (
+                    None
+                    if auth_paused
+                    else await asyncio.to_thread(active_db.next_retry_delay_sec)
+                )
+                try:
+                    if retry_delay is not None:
+                        await asyncio.wait_for(wake_event.wait(), timeout=max(0.1, retry_delay))
+                    else:
+                        await wake_event.wait()
+                except TimeoutError:
+                    pass
                 continue
+
             state["worker_active"] = True
             try:
                 while not state["stop_requested"]:
@@ -75,8 +95,7 @@ def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
                     if outcome is None:
                         break
                     if outcome.auth_expired:
-                        state["auth_paused"] = True
-                        logger.error("Instagram auth expired; pausing background worker")
+                        logger.error("Instagram auth expired; worker paused until auth resume")
                         break
             except Exception:
                 logger.exception("Unhandled error in webhook worker loop")
@@ -85,35 +104,47 @@ def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        db.recover_stuck_processing()
-        wake_event = asyncio.Event()
+        await asyncio.to_thread(active_db.recover_stuck_processing)
+        wake_event = state["wake_event"] or asyncio.Event()
         state["wake_event"] = wake_event
-        if db.get_stats()["pending"] > 0:
+        if await asyncio.to_thread(active_db.has_claimable_work):
             wake_event.set()
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reel-worker")
         task = asyncio.create_task(worker_loop(executor, wake_event))
+        tg_task: asyncio.Task[Any] | None = None
+        if enable_telegram:
+            from reel_mind.capture.telegram import TelegramPoller
+
+            poller = TelegramPoller(cfg, active_db, wake_event=wake_event)
+            tg_task = asyncio.create_task(poller.run_forever())
         try:
             yield
         finally:
             state["stop_requested"] = True
             wake_event.set()
+            if tg_task is not None:
+                tg_task.cancel()
+                await asyncio.gather(tg_task, return_exceptions=True)
             await task
             executor.shutdown(wait=True)
 
-    app = FastAPI(title="Reel Mind Webhook", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Reel Mind Webhook", version="0.2.0", lifespan=lifespan)
 
     @app.get("/health")
-    def health() -> dict[str, Any]:
-        stats = db.get_stats()
+    async def health() -> dict[str, Any]:
+        stats = await asyncio.to_thread(active_db.get_stats)
+        auth_paused, auth_reason = await asyncio.to_thread(active_db.get_auth_state)
         return {
             "status": "ok",
             "queue_pending": stats["pending"],
+            "queue_retry_wait": stats["retry_wait"],
             "worker_active": bool(state["worker_active"]),
-            "auth_paused": bool(state["auth_paused"]),
+            "auth_paused": auth_paused,
+            "auth_reason": auth_reason,
         }
 
     @app.post("/ingest", status_code=status.HTTP_202_ACCEPTED, response_model=IngestResponse)
-    def ingest(
+    async def ingest(
         payload: IngestRequest,
         x_webhook_secret: str | None = Header(default=None),
     ) -> IngestResponse:
@@ -126,16 +157,17 @@ def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
                 detail=str(exc),
             ) from exc
 
-        inserted = db.enqueue_reel(
+        inserted = await asyncio.to_thread(
+            active_db.enqueue_reel,
             parsed.shortcode,
             parsed.canonical_url,
             source="webhook",
             user_note=payload.note.strip(),
+            max_retries=cfg.worker.max_job_retries,
         )
-        state["auth_paused"] = False
         if state["wake_event"] is not None:
             state["wake_event"].set()
-        record = db.get_reel(parsed.shortcode)
+        record = await asyncio.to_thread(active_db.get_reel, parsed.shortcode)
         return IngestResponse(
             shortcode=parsed.shortcode,
             url=parsed.canonical_url,
@@ -143,13 +175,28 @@ def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
             status=record.ingest_status if record else "pending",
         )
 
+    @app.post("/auth/resume")
+    async def resume_auth(
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        await asyncio.to_thread(active_db.set_auth_paused, False, "")
+        if state["wake_event"] is not None:
+            state["wake_event"].set()
+        return {"auth_paused": False}
+
     @app.get("/reels/{shortcode}")
-    def get_reel_status(
+    async def get_reel_status(
         shortcode: str,
         x_webhook_secret: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
-        record = db.get_reel(shortcode)
+        if not SHORTCODE_RE.match(shortcode):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid shortcode format",
+            )
+        record = await asyncio.to_thread(active_db.get_reel, shortcode)
         if record is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reel not found")
         return {
@@ -158,17 +205,18 @@ def create_app(cfg: AppConfig, runner: PipelineRunner | None = None) -> FastAPI:
             "ingest_status": record.ingest_status,
             "error_code": record.error_code,
             "error_reason": record.error_reason,
+            "retry_count": record.retry_count,
             "note_path": record.note_path,
         }
 
     @app.get("/search")
-    def search_reels(
+    async def search_reels(
         q: str = Query(..., min_length=1, max_length=200),
         limit: int = Query(default=10, ge=1, le=50),
         x_webhook_secret: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
-        hits = db.search_fts(q, limit=limit)
+        hits = await asyncio.to_thread(active_db.search_fts, q, limit=limit)
         return {
             "query": q,
             "results": [

@@ -1,15 +1,19 @@
-"""End-to-end crash-safe Reel processing runner."""
+"""End-to-end crash-safe Reel processing runner with leases and shared rate limiting."""
 
 from __future__ import annotations
 
 import logging
-import random
-import shutil
+import os
+import socket
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import rmtree
+from uuid import uuid4
 
 from reel_mind.config import AppConfig
+from reel_mind.notifications import Notifier
 from reel_mind.pipeline.classifier import ReelClassifier
 from reel_mind.pipeline.fetcher import (
     FetchError,
@@ -33,6 +37,7 @@ class ProcessOutcome:
     error_code: str = ""
     auth_expired: bool = False
     note_path: str = ""
+    duration_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -57,25 +62,67 @@ class PipelineRunner:
         transcriber: ReelTranscriber | None = None,
         vision: VisionExtractor | None = None,
         classifier: ReelClassifier | None = None,
+        notifier: Notifier | None = None,
+        worker_id: str | None = None,
     ) -> None:
         self.cfg = cfg
         self.db = db or ReelDatabase(cfg.resolved_db_path)
         self.transcriber = transcriber or ReelTranscriber(cfg.whisper)
         self.vision = vision or VisionExtractor(cfg)
         self.classifier = classifier or ReelClassifier(cfg)
+        self.notifier = notifier or Notifier(cfg, self.db)
+        self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:6]}"
 
     def _cleanup_work_dir(self, work_dir: Path) -> None:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        rmtree(work_dir, ignore_errors=True)
 
-    def process_next(self) -> ProcessOutcome | None:
-        """Claim and process the next pending Reel; returns None if queue is empty."""
-        record = self.db.claim_next_pending()
+    def _start_heartbeat(self, shortcode: str) -> tuple[threading.Event, threading.Thread]:
+        stop_event = threading.Event()
+        lease_sec = self.cfg.worker.lease_sec
+        interval = max(5.0, lease_sec / 3.0)
+
+        def _beat() -> None:
+            while not stop_event.wait(interval):
+                renewed = self.db.renew_lease(shortcode, self.worker_id, lease_sec=lease_sec)
+                if not renewed:
+                    break
+
+        thread = threading.Thread(
+            target=_beat,
+            name=f"lease-heartbeat-{shortcode}",
+            daemon=True,
+        )
+        thread.start()
+        return stop_event, thread
+
+    def process_next(self, *, respect_rate_limit: bool = True) -> ProcessOutcome | None:
+        """Claim and process the next eligible Reel; returns None if paused or empty."""
+        auth_paused, reason = self.db.get_auth_state()
+        if auth_paused:
+            logger.warning("Skipping claim; auth_paused=True (%s)", reason)
+            return None
+
+        record = self.db.claim_next_pending(
+            worker_id=self.worker_id,
+            lease_sec=self.cfg.worker.lease_sec,
+        )
         if record is None:
             return None
 
         shortcode = record.shortcode
         work_dir = self.cfg.resolved_temp_dir / shortcode
+        started = time.monotonic()
+        stop_hb, hb_thread = self._start_heartbeat(shortcode)
+
         try:
+            if respect_rate_limit:
+                wait_sec = self.db.reserve_fetch_slot(
+                    self.cfg.fetcher.min_delay_sec,
+                    self.cfg.fetcher.max_delay_sec,
+                )
+                if wait_sec > 0:
+                    time.sleep(wait_sec)
+
             fetched = fetch_reel(record.url, shortcode, work_dir, self.cfg)
             transcript = self.transcriber.transcribe(fetched.audio_path)
 
@@ -146,32 +193,95 @@ class PipelineRunner:
                 transcript=f"{fetched.caption}\n{combined_transcript}".strip(),
                 tags=classified.tags,
             )
-            return ProcessOutcome(shortcode=shortcode, status="done", note_path=str(note_path))
+            duration_ms = int((time.monotonic() - started) * 1000)
+            self.db.record_job_event(shortcode, "done", detail=signal, duration_ms=duration_ms)
+            self.notifier.notify_reel_done(
+                shortcode=shortcode,
+                title=classified.title,
+                category=classified.category,
+                tags=classified.tags,
+                signal=signal,
+            )
+            return ProcessOutcome(
+                shortcode=shortcode,
+                status="done",
+                note_path=str(note_path),
+                duration_ms=duration_ms,
+            )
 
         except FetchError as exc:
+            duration_ms = int((time.monotonic() - started) * 1000)
             if exc.error_code == "auth_expired":
                 self.db.requeue_as_pending(shortcode)
-                logger.error("Auth expired on %s; halting batch: %s", shortcode, exc.reason)
+                self.db.set_auth_paused(True, exc.reason)
+                self.db.record_job_event(
+                    shortcode, "auth_expired", detail=exc.reason, duration_ms=duration_ms
+                )
+                self.notifier.notify_auth_expired(exc.reason)
                 return ProcessOutcome(
                     shortcode=shortcode,
                     status="pending",
                     error_code="auth_expired",
                     auth_expired=True,
+                    duration_ms=duration_ms,
                 )
             if exc.error_code == "image_carousel":
                 self.db.mark_skipped(shortcode, error_code=exc.error_code, reason=exc.reason)
-                return ProcessOutcome(
-                    shortcode=shortcode, status="skipped", error_code=exc.error_code
+                self.db.record_job_event(
+                    shortcode, "skipped", detail=exc.error_code, duration_ms=duration_ms
                 )
-            self.db.mark_failed(shortcode, error_code=exc.error_code, reason=exc.reason)
-            return ProcessOutcome(shortcode=shortcode, status="failed", error_code=exc.error_code)
+                return ProcessOutcome(
+                    shortcode=shortcode,
+                    status="skipped",
+                    error_code=exc.error_code,
+                    duration_ms=duration_ms,
+                )
+            next_status = self.db.mark_failed(
+                shortcode,
+                error_code=exc.error_code,
+                reason=exc.reason,
+                retryable=exc.retryable,
+                base_backoff_sec=self.cfg.worker.base_backoff_sec,
+                max_backoff_sec=self.cfg.worker.max_backoff_sec,
+            )
+            self.db.record_job_event(
+                shortcode,
+                next_status,
+                detail=f"{exc.error_code}: {exc.reason}",
+                duration_ms=duration_ms,
+            )
+            return ProcessOutcome(
+                shortcode=shortcode,
+                status=next_status,
+                error_code=exc.error_code,
+                duration_ms=duration_ms,
+            )
 
         except Exception as exc:
-            logger.exception("Processing failed for %s", shortcode)
-            self.db.mark_failed(shortcode, error_code="unknown", reason=str(exc))
-            return ProcessOutcome(shortcode=shortcode, status="failed", error_code="unknown")
+            duration_ms = int((time.monotonic() - started) * 1000)
+            retryable = isinstance(exc, (TimeoutError, ConnectionError, OSError))
+            logger.exception("Processing failed for %s (retryable=%s)", shortcode, retryable)
+            next_status = self.db.mark_failed(
+                shortcode,
+                error_code="unknown",
+                reason=str(exc),
+                retryable=retryable,
+                base_backoff_sec=self.cfg.worker.base_backoff_sec,
+                max_backoff_sec=self.cfg.worker.max_backoff_sec,
+            )
+            self.db.record_job_event(
+                shortcode, next_status, detail=str(exc), duration_ms=duration_ms
+            )
+            return ProcessOutcome(
+                shortcode=shortcode,
+                status=next_status,
+                error_code="unknown",
+                duration_ms=duration_ms,
+            )
 
         finally:
+            stop_hb.set()
+            hb_thread.join(timeout=1.0)
             self._cleanup_work_dir(work_dir)
 
     def process_batch(
@@ -180,10 +290,20 @@ class PipelineRunner:
         limit: int | None = None,
         sleep_between: bool = True,
     ) -> BatchSummary:
-        """Process queued items sequentially with crash recovery and rate-limit jitter."""
+        """Process queued items sequentially with crash recovery and shared rate limit."""
         recovered = self.db.recover_stuck_processing()
         if recovered:
-            logger.info("Recovered %d stale processing rows to pending", recovered)
+            logger.info("Recovered %d expired/stale processing rows", recovered)
+
+        auth_paused, _ = self.db.get_auth_state()
+        if auth_paused:
+            return BatchSummary(
+                processed=0,
+                succeeded=0,
+                failed=0,
+                skipped=0,
+                halted_for_auth=True,
+            )
 
         processed = 0
         succeeded = 0
@@ -191,7 +311,7 @@ class PipelineRunner:
         skipped = 0
 
         while limit is None or processed < limit:
-            outcome = self.process_next()
+            outcome = self.process_next(respect_rate_limit=sleep_between)
             if outcome is None:
                 break
             if outcome.auth_expired:
@@ -209,12 +329,6 @@ class PipelineRunner:
                 skipped += 1
             else:
                 failed += 1
-
-            if sleep_between and (limit is None or processed < limit):
-                lo = self.cfg.fetcher.min_delay_sec
-                hi = max(lo, self.cfg.fetcher.max_delay_sec)
-                if hi > 0:
-                    time.sleep(random.uniform(lo, hi))
 
         return BatchSummary(
             processed=processed,

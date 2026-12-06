@@ -20,6 +20,15 @@ class FetcherConfig(BaseModel):
     cookies_from_browser: str | None = None
 
 
+class WorkerConfig(BaseModel):
+    """Settings for leases, backoff retries, and dead-letter handling."""
+
+    lease_sec: int = Field(default=300, ge=30)
+    max_job_retries: int = Field(default=3, ge=1)
+    base_backoff_sec: int = Field(default=30, ge=1)
+    max_backoff_sec: int = Field(default=3600, ge=10)
+
+
 class WhisperConfig(BaseModel):
     """Settings for local faster-whisper transcription."""
 
@@ -45,6 +54,15 @@ class LLMConfig(BaseModel):
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     timeout_sec: float = Field(default=45.0, gt=0.0)
     max_injected_concepts: int = Field(default=60, ge=1)
+
+
+class TelegramConfig(BaseModel):
+    """Settings for Telegram Bot API long-polling and notifications."""
+
+    enabled: bool = False
+    allowed_chat_ids: list[int] = Field(default_factory=list)
+    poll_timeout_sec: int = Field(default=30, ge=5, le=50)
+    notify_on_complete: bool = True
 
 
 class TaxonomyConfig(BaseModel):
@@ -78,6 +96,7 @@ class EnvSecrets(BaseSettings):
     omniroute_model: str | None = None
     omniroute_vision_model: str | None = None
     reel_mind_webhook_secret: str = ""
+    telegram_bot_token: str = ""
 
 
 class AppConfig(BaseModel):
@@ -89,9 +108,11 @@ class AppConfig(BaseModel):
     temp_dir: Path = Path("./data/tmp")
     keep_thumbnails: bool = True
     fetcher: FetcherConfig = Field(default_factory=FetcherConfig)
+    worker: WorkerConfig = Field(default_factory=WorkerConfig)
     whisper: WhisperConfig = Field(default_factory=WhisperConfig)
     vision_fallback: VisionFallbackConfig = Field(default_factory=VisionFallbackConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     taxonomy: TaxonomyConfig = Field(default_factory=TaxonomyConfig)
     secrets: EnvSecrets = Field(default_factory=EnvSecrets)
 
@@ -110,6 +131,14 @@ class AppConfig(BaseModel):
     @property
     def resolved_temp_dir(self) -> Path:
         return self.resolve_path(self.temp_dir)
+
+    @property
+    def resolved_logs_dir(self) -> Path:
+        return self.resolved_db_path.parent / "logs"
+
+    @property
+    def resolved_lock_path(self) -> Path:
+        return self.resolved_db_path.parent / "worker.lock"
 
     @property
     def resolved_cookies_file(self) -> Path | None:

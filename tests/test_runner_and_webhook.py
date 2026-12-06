@@ -173,3 +173,8 @@ def test_webhook_auth_and_nonblocking_ingest(tmp_path: Path) -> None:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
+
+        # Persisted auth_paused survives and /auth/resume clears it
+        auth_res = client.post("/auth/resume", headers={"X-Webhook-Secret": "my-secret"})
+        assert auth_res.status_code == 200
+        assert auth_res.json()["auth_paused"] is False

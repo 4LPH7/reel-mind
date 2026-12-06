@@ -1,45 +1,25 @@
-"""SQLite state store and FTS5 search index for Reel Mind."""
+"""SQLite state store, processing leases, rate limiting, and FTS5 search index."""
 
 from __future__ import annotations
 
+import random
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS reels (
-    shortcode TEXT PRIMARY KEY,
-    url TEXT NOT NULL,
-    creator TEXT NOT NULL DEFAULT '',
-    saved_at TEXT NOT NULL DEFAULT '',
-    user_note TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL,
-    ingest_status TEXT NOT NULL,
-    error_code TEXT NOT NULL DEFAULT '',
-    error_reason TEXT NOT NULL DEFAULT '',
-    retry_count INTEGER NOT NULL DEFAULT 0,
-    note_path TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_reels_status_created
-ON reels (ingest_status, created_at);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS reels_fts USING fts5(
-    shortcode UNINDEXED,
-    title,
-    core_takeaway,
-    transcript,
-    tags
-);
-"""
+from reel_mind.storage.migrations import apply_migrations
 
 
 def utc_now_iso() -> str:
     """Return current UTC ISO-8601 timestamp."""
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def utc_future_iso(seconds: float) -> str:
+    """Return UTC ISO-8601 timestamp offset by seconds."""
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
 @dataclass(frozen=True)
@@ -59,6 +39,11 @@ class ReelRecord:
     note_path: str
     created_at: str
     updated_at: str
+    lease_owner: str = ""
+    lease_expires_at: str = ""
+    next_retry_at: str = ""
+    max_retries: int = 3
+    retryable: bool = True
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> ReelRecord:
@@ -76,6 +61,11 @@ class ReelRecord:
             note_path=row["note_path"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            lease_owner=row["lease_owner"],
+            lease_expires_at=row["lease_expires_at"],
+            next_retry_at=row["next_retry_at"],
+            max_retries=row["max_retries"],
+            retryable=bool(row["retryable"]),
         )
 
 
@@ -92,12 +82,13 @@ class SearchHit:
 
 
 class ReelDatabase:
-    """Thread-safe short-lived SQLite helper using WAL mode."""
+    """Thread-safe short-lived SQLite helper using WAL mode and migrations."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        with self._connect() as conn:
+            self.schema_version = apply_migrations(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
@@ -106,9 +97,91 @@ class ReelDatabase:
         conn.execute("PRAGMA busy_timeout=5000;")
         return conn
 
-    def _init_schema(self) -> None:
+    def get_schema_version(self) -> int:
         with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+            row = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+            return int(row[0]) if row else 0
+
+    def integrity_check(self) -> str:
+        with self._connect() as conn:
+            row = conn.execute("PRAGMA integrity_check;").fetchone()
+            return str(row[0]) if row else "unknown"
+
+    def _get_state(self, conn: sqlite3.Connection, key: str, default: str = "") -> str:
+        row = conn.execute("SELECT value FROM system_state WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+    def _set_state(self, conn: sqlite3.Connection, key: str, value: str) -> None:
+        conn.execute(
+            """
+            INSERT INTO system_state (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, utc_now_iso()),
+        )
+
+    def set_auth_paused(self, paused: bool, reason: str = "") -> None:
+        """Persist authentication-paused state across restarts and processes."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._set_state(conn, "auth_paused", "1" if paused else "0")
+                self._set_state(conn, "auth_paused_reason", reason[:500] if paused else "")
+                if not paused:
+                    self._set_state(conn, "auth_alert_sent", "0")
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def get_auth_state(self) -> tuple[bool, str]:
+        """Return (is_paused, reason)."""
+        with self._connect() as conn:
+            paused = self._get_state(conn, "auth_paused", "0") == "1"
+            reason = self._get_state(conn, "auth_paused_reason", "")
+            return paused, reason
+
+    def claim_auth_alert_once(self) -> bool:
+        """Return True once per auth_paused incident so notifications aren't spammed."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                already = self._get_state(conn, "auth_alert_sent", "0") == "1"
+                if already:
+                    conn.execute("COMMIT;")
+                    return False
+                self._set_state(conn, "auth_alert_sent", "1")
+                conn.execute("COMMIT;")
+                return True
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def reserve_fetch_slot(self, min_delay_sec: float, max_delay_sec: float) -> float:
+        """Reserve next shared Instagram fetch slot across CLI & webhook; return wait seconds."""
+        lo = max(0.0, min_delay_sec)
+        hi = max(lo, max_delay_sec)
+        jitter = random.uniform(lo, hi) if hi > 0 else 0.0
+        now_epoch = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                raw = self._get_state(conn, "next_fetch_allowed_epoch", "0")
+                try:
+                    allowed_at = float(raw)
+                except ValueError:
+                    allowed_at = 0.0
+                start_at = max(now_epoch, allowed_at)
+                wait_sec = max(0.0, start_at - now_epoch)
+                self._set_state(conn, "next_fetch_allowed_epoch", f"{start_at + jitter:.3f}")
+                conn.execute("COMMIT;")
+                return wait_sec
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
 
     def enqueue_reel(
         self,
@@ -119,6 +192,7 @@ class ReelDatabase:
         creator: str = "",
         saved_at: str = "",
         user_note: str = "",
+        max_retries: int = 3,
     ) -> bool:
         """Insert a pending reel if absent; returns True when newly inserted."""
         now = utc_now_iso()
@@ -127,11 +201,11 @@ class ReelDatabase:
                 """
                 INSERT OR IGNORE INTO reels (
                     shortcode, url, creator, saved_at, user_note,
-                    source, ingest_status, created_at, updated_at
+                    source, ingest_status, max_retries, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
-                (shortcode, url, creator, saved_at, user_note, source, now, now),
+                (shortcode, url, creator, saved_at, user_note, source, max_retries, now, now),
             )
             inserted = cur.rowcount == 1
             if not inserted and user_note:
@@ -145,36 +219,106 @@ class ReelDatabase:
                 )
             return inserted
 
-    def recover_stuck_processing(self, stale_after_sec: int = 600) -> int:
-        """Reset crashed 'processing' rows older than stale_after_sec to 'pending'."""
-        cutoff = (datetime.now(UTC) - timedelta(seconds=stale_after_sec)).isoformat(
-            timespec="seconds"
-        )
-        now = utc_now_iso()
+    def update_user_note(self, shortcode: str, note: str) -> bool:
+        """Attach or update user_note on an existing reel."""
+        clean = note.strip()[:500]
+        if not clean:
+            return False
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 UPDATE reels
-                SET ingest_status = 'pending', updated_at = ?
-                WHERE ingest_status = 'processing' AND updated_at <= ?
+                SET user_note = ?, updated_at = ?
+                WHERE shortcode = ?
                 """,
-                (now, cutoff),
+                (clean, utc_now_iso(), shortcode),
+            )
+            return cur.rowcount == 1
+
+    def recover_stuck_processing(self, stale_after_sec: int = 600) -> int:
+        """Reset expired leases or stale 'processing' rows back to 'pending'."""
+        now = utc_now_iso()
+        cutoff = (datetime.now(UTC) - timedelta(seconds=stale_after_sec)).isoformat(
+            timespec="seconds"
+        )
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE reels
+                SET ingest_status = 'pending',
+                    lease_owner = '',
+                    lease_expires_at = '',
+                    updated_at = ?
+                WHERE ingest_status = 'processing'
+                  AND (
+                    (lease_expires_at != '' AND lease_expires_at <= ?)
+                    OR updated_at <= ?
+                  )
+                """,
+                (now, now, cutoff),
             )
             return cur.rowcount
 
-    def claim_next_pending(self) -> ReelRecord | None:
-        """Atomically transition the oldest pending reel to 'processing'."""
+    def has_claimable_work(self) -> bool:
+        """Check whether any pending or due retry_wait item exists."""
         now = utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM reels
+                WHERE (
+                    ingest_status = 'pending'
+                    OR (ingest_status = 'retry_wait' AND (next_retry_at = '' OR next_retry_at <= ?))
+                )
+                AND (lease_expires_at = '' OR lease_expires_at <= ?)
+                LIMIT 1
+                """,
+                (now, now),
+            ).fetchone()
+            return row is not None
+
+    def next_retry_delay_sec(self) -> float | None:
+        """Return seconds until the next retry_wait item becomes eligible, if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT MIN(next_retry_at) AS next_at
+                FROM reels
+                WHERE ingest_status = 'retry_wait' AND next_retry_at != ''
+                """
+            ).fetchone()
+            if not row or not row["next_at"]:
+                return None
+            target = datetime.fromisoformat(row["next_at"])
+            delta = (target - datetime.now(UTC)).total_seconds()
+            return max(0.0, delta)
+
+    def claim_next_pending(
+        self,
+        worker_id: str = "default",
+        lease_sec: int = 300,
+    ) -> ReelRecord | None:
+        """Atomically claim the oldest eligible pending or due retry_wait reel."""
+        now = utc_now_iso()
+        lease_until = utc_future_iso(lease_sec)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE;")
             try:
                 row = conn.execute(
                     """
                     SELECT * FROM reels
-                    WHERE ingest_status = 'pending'
+                    WHERE (
+                        ingest_status = 'pending'
+                        OR (
+                            ingest_status = 'retry_wait'
+                            AND (next_retry_at = '' OR next_retry_at <= ?)
+                        )
+                    )
+                    AND (lease_expires_at = '' OR lease_expires_at <= ?)
                     ORDER BY created_at ASC
                     LIMIT 1
-                    """
+                    """,
+                    (now, now),
                 ).fetchone()
                 if row is None:
                     conn.execute("COMMIT;")
@@ -182,10 +326,13 @@ class ReelDatabase:
                 conn.execute(
                     """
                     UPDATE reels
-                    SET ingest_status = 'processing', updated_at = ?
+                    SET ingest_status = 'processing',
+                        lease_owner = ?,
+                        lease_expires_at = ?,
+                        updated_at = ?
                     WHERE shortcode = ?
                     """,
-                    (now, row["shortcode"]),
+                    (worker_id, lease_until, now, row["shortcode"]),
                 )
                 updated = conn.execute(
                     "SELECT * FROM reels WHERE shortcode = ?",
@@ -196,6 +343,21 @@ class ReelDatabase:
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
+
+    def renew_lease(self, shortcode: str, worker_id: str, lease_sec: int = 300) -> bool:
+        """Extend processing lease if still owned by worker_id."""
+        now = utc_now_iso()
+        lease_until = utc_future_iso(lease_sec)
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE reels
+                SET lease_expires_at = ?, updated_at = ?
+                WHERE shortcode = ? AND ingest_status = 'processing' AND lease_owner = ?
+                """,
+                (lease_until, now, shortcode, worker_id),
+            )
+            return cur.rowcount == 1
 
     def mark_done(
         self,
@@ -208,7 +370,7 @@ class ReelDatabase:
         transcript: str = "",
         tags: list[str] | None = None,
     ) -> None:
-        """Mark reel done and refresh its FTS5 entry."""
+        """Mark reel done, release lease, and refresh its FTS5 entry."""
         now = utc_now_iso()
         tags_text = " ".join(tags or [])
         with self._connect() as conn:
@@ -222,6 +384,9 @@ class ReelDatabase:
                         creator = CASE WHEN ? != '' THEN ? ELSE creator END,
                         error_code = '',
                         error_reason = '',
+                        lease_owner = '',
+                        lease_expires_at = '',
+                        next_retry_at = '',
                         updated_at = ?
                     WHERE shortcode = ?
                     """,
@@ -240,79 +405,282 @@ class ReelDatabase:
                 conn.execute("ROLLBACK;")
                 raise
 
-    def mark_failed(self, shortcode: str, *, error_code: str, reason: str) -> None:
-        """Record a processing failure without crashing the batch."""
-        self._set_terminal_error(
-            shortcode, status="failed", error_code=error_code, reason=reason, increment_retry=True
-        )
-
-    def mark_skipped(self, shortcode: str, *, error_code: str, reason: str) -> None:
-        """Mark an unsupported item (e.g., image carousel) as skipped."""
-        self._set_terminal_error(
-            shortcode, status="skipped", error_code=error_code, reason=reason, increment_retry=False
-        )
-
-    def _set_terminal_error(
+    def mark_failed(
         self,
         shortcode: str,
         *,
-        status: str,
         error_code: str,
         reason: str,
-        increment_retry: bool,
-    ) -> None:
+        retryable: bool = False,
+        base_backoff_sec: int = 30,
+        max_backoff_sec: int = 3600,
+    ) -> str:
+        """Record failure; schedule exponential backoff retry or dead-letter."""
         now = utc_now_iso()
-        retry_expr = "retry_count + 1" if increment_retry else "retry_count"
         with self._connect() as conn:
-            conn.execute(
-                f"""
-                UPDATE reels
-                SET ingest_status = ?,
-                    error_code = ?,
-                    error_reason = ?,
-                    retry_count = {retry_expr},
-                    updated_at = ?
-                WHERE shortcode = ?
-                """,
-                (status, error_code, reason[:500], now, shortcode),
-            )
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                row = conn.execute(
+                    "SELECT retry_count, max_retries FROM reels WHERE shortcode = ?",
+                    (shortcode,),
+                ).fetchone()
+                current_retries = int(row["retry_count"]) if row else 0
+                max_retries = int(row["max_retries"]) if row else 3
+                next_count = current_retries + 1
 
-    def requeue_as_pending(self, shortcode: str) -> None:
-        """Return a reel to pending (e.g., when halting batch on auth_expired)."""
+                if retryable and next_count < max_retries:
+                    delay = min(max_backoff_sec, base_backoff_sec * (2**current_retries))
+                    status = "retry_wait"
+                    next_retry_at = utc_future_iso(delay)
+                elif retryable:
+                    status = "dead_letter"
+                    next_retry_at = ""
+                else:
+                    status = "failed"
+                    next_retry_at = ""
+
+                conn.execute(
+                    """
+                    UPDATE reels
+                    SET ingest_status = ?,
+                        error_code = ?,
+                        error_reason = ?,
+                        retry_count = ?,
+                        retryable = ?,
+                        next_retry_at = ?,
+                        lease_owner = '',
+                        lease_expires_at = '',
+                        updated_at = ?
+                    WHERE shortcode = ?
+                    """,
+                    (
+                        status,
+                        error_code,
+                        reason[:500],
+                        next_count,
+                        1 if retryable else 0,
+                        next_retry_at,
+                        now,
+                        shortcode,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                return status
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def mark_skipped(self, shortcode: str, *, error_code: str, reason: str) -> None:
+        """Mark an unsupported item (e.g., image carousel) as skipped."""
         now = utc_now_iso()
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE reels
-                SET ingest_status = 'pending', updated_at = ?
+                SET ingest_status = 'skipped',
+                    error_code = ?,
+                    error_reason = ?,
+                    retryable = 0,
+                    lease_owner = '',
+                    lease_expires_at = '',
+                    next_retry_at = '',
+                    updated_at = ?
+                WHERE shortcode = ?
+                """,
+                (error_code, reason[:500], now, shortcode),
+            )
+
+    def requeue_as_pending(self, shortcode: str) -> None:
+        """Return a reel to pending and release its lease."""
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE reels
+                SET ingest_status = 'pending',
+                    lease_owner = '',
+                    lease_expires_at = '',
+                    updated_at = ?
                 WHERE shortcode = ?
                 """,
                 (now, shortcode),
             )
 
     def reset_failed(self, error_code: str | None = None) -> int:
-        """Reset failed rows back to pending for retry."""
+        """Reset failed, retry_wait, and dead_letter rows back to pending."""
         now = utc_now_iso()
+        statuses = "('failed', 'retry_wait', 'dead_letter')"
         with self._connect() as conn:
             if error_code:
                 cur = conn.execute(
-                    """
+                    f"""
                     UPDATE reels
-                    SET ingest_status = 'pending', updated_at = ?
-                    WHERE ingest_status = 'failed' AND error_code = ?
+                    SET ingest_status = 'pending',
+                        next_retry_at = '',
+                        lease_owner = '',
+                        lease_expires_at = '',
+                        updated_at = ?
+                    WHERE ingest_status IN {statuses} AND error_code = ?
                     """,
                     (now, error_code),
                 )
             else:
                 cur = conn.execute(
-                    """
+                    f"""
                     UPDATE reels
-                    SET ingest_status = 'pending', updated_at = ?
-                    WHERE ingest_status = 'failed'
+                    SET ingest_status = 'pending',
+                        next_retry_at = '',
+                        lease_owner = '',
+                        lease_expires_at = '',
+                        updated_at = ?
+                    WHERE ingest_status IN {statuses}
                     """,
                     (now,),
                 )
             return cur.rowcount
+
+    def mark_pruned(self, shortcodes: list[str]) -> int:
+        """Mark trashed reels as 'pruned' and delete their FTS5 entries."""
+        if not shortcodes:
+            return 0
+        now = utc_now_iso()
+        updated = 0
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for sc in shortcodes:
+                    cur = conn.execute(
+                        """
+                        UPDATE reels
+                        SET ingest_status = 'pruned',
+                            note_path = '',
+                            updated_at = ?
+                        WHERE shortcode = ?
+                        """,
+                        (now, sc),
+                    )
+                    updated += cur.rowcount
+                    conn.execute("DELETE FROM reels_fts WHERE shortcode = ?", (sc,))
+                conn.execute("COMMIT;")
+                return updated
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def list_done_notes(self) -> list[tuple[str, str]]:
+        """Return (shortcode, note_path) for all reels marked done."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT shortcode, note_path FROM reels WHERE ingest_status = 'done'"
+            ).fetchall()
+            return [(str(r["shortcode"]), str(r["note_path"])) for r in rows]
+
+    def mark_missing_notes(self, shortcodes: list[str]) -> int:
+        """Mark done rows whose Obsidian note was deleted manually as 'missing_note'."""
+        if not shortcodes:
+            return 0
+        now = utc_now_iso()
+        updated = 0
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for sc in shortcodes:
+                    cur = conn.execute(
+                        """
+                        UPDATE reels
+                        SET ingest_status = 'missing_note', updated_at = ?
+                        WHERE shortcode = ? AND ingest_status = 'done'
+                        """,
+                        (now, sc),
+                    )
+                    updated += cur.rowcount
+                    conn.execute("DELETE FROM reels_fts WHERE shortcode = ?", (sc,))
+                conn.execute("COMMIT;")
+                return updated
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def record_job_event(
+        self,
+        shortcode: str,
+        event: str,
+        *,
+        detail: str = "",
+        duration_ms: int = 0,
+    ) -> None:
+        """Record structured job lifecycle telemetry."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO job_events (shortcode, event, detail, duration_ms, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (shortcode, event, detail[:500], duration_ms, utc_now_iso()),
+            )
+
+    def get_telegram_offset(self) -> int:
+        """Return the last persisted Telegram update_id (0 if none)."""
+        with self._connect() as conn:
+            raw = self._get_state(conn, "telegram_update_offset", "0")
+            try:
+                return int(raw)
+            except ValueError:
+                return 0
+
+    def is_telegram_update_seen(self, update_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM telegram_updates WHERE update_id = ?",
+                (update_id,),
+            ).fetchone()
+            return row is not None
+
+    def record_telegram_update(
+        self,
+        *,
+        update_id: int,
+        chat_id: int,
+        message_id: int,
+        shortcode: str = "",
+        status: str,
+        bot_ack_message_id: int | None = None,
+    ) -> None:
+        """Persist processed Telegram update_id and advance durable offset atomically."""
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO telegram_updates (
+                        update_id, chat_id, message_id, bot_ack_message_id,
+                        shortcode, status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (update_id, chat_id, message_id, bot_ack_message_id, shortcode, status, now),
+                )
+                current = int(self._get_state(conn, "telegram_update_offset", "0") or "0")
+                if update_id > current:
+                    self._set_state(conn, "telegram_update_offset", str(update_id))
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def lookup_shortcode_by_ack(self, bot_ack_message_id: int) -> str | None:
+        """Find the shortcode associated with a bot acknowledgement message ID."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT shortcode FROM telegram_updates
+                WHERE bot_ack_message_id = ? AND shortcode != ''
+                LIMIT 1
+                """,
+                (bot_ack_message_id,),
+            ).fetchone()
+            return str(row["shortcode"]) if row else None
 
     def get_reel(self, shortcode: str) -> ReelRecord | None:
         """Fetch a single reel by shortcode."""
@@ -366,7 +734,18 @@ class ReelDatabase:
 
     def get_stats(self) -> dict[str, int]:
         """Return counts grouped by ingest_status plus total."""
-        counts = {"pending": 0, "processing": 0, "done": 0, "failed": 0, "skipped": 0, "total": 0}
+        counts = {
+            "pending": 0,
+            "retry_wait": 0,
+            "processing": 0,
+            "done": 0,
+            "failed": 0,
+            "dead_letter": 0,
+            "skipped": 0,
+            "pruned": 0,
+            "missing_note": 0,
+            "total": 0,
+        }
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT ingest_status, COUNT(*) AS c FROM reels GROUP BY ingest_status"

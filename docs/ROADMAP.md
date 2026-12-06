@@ -1,0 +1,47 @@
+# Reel Mind — Product Vision & Engineering Roadmap
+
+**Goal:** Evolve Reel Mind into an always-available, local-first personal knowledge engine that captures effortlessly, understands multimodal content, connects knowledge in Obsidian, and makes everything retrievable with provenance.
+
+## Core Principles
+
+- **Local-first & privacy-aware**: SQLite + Markdown vault owned on your machine.
+- **Zero-friction capture**: Capture from phone even when the PC is asleep.
+- **Human-controlled knowledge**: Obsidian frontmatter owns triage; AI recommends, never silently overwrites human decisions.
+- **Two distinct sources of truth**:
+  - **SQLite** → ingestion states, leases, retries, Telegram offsets, search indexes.
+  - **Obsidian frontmatter** → user triage status (`inbox | actionable | reference | archived | trash`) & curated notes.
+
+## Release Phases
+
+### Phase 0 — Core Reliability (v0.2, Implemented)
+- SQLite versioned migrations (`schema_migrations`, `system_state`, `telegram_updates`, `job_events`)
+- Processing leases + daemon heartbeats + expired lease recovery
+- `retryable`-aware exponential backoff (`retry_wait`) & `dead_letter` handling
+- Persisted `auth_paused` state + shared cross-process rate limiter
+- Race-free webhook wake-up & `asyncio.to_thread` non-blocking handlers
+- Vault reconciliation & `pruned` state preservation + orphan thumbnail sweep
+
+### Phase 1 — Zero-Friction Operation (v0.2, Implemented)
+- `reel-mind init` wizard (detects `ffmpeg`, probes OmniRoute, scaffolds existing or local vault)
+- `reel-mind doctor` diagnostic suite (`yt-dlp`, `ffmpeg`, SQLite integrity, vault, OmniRoute, Telegram, optional IG cookie probe)
+- Single-instance lock (`data/worker.lock`) + `reel-mind autostart install|uninstall|status` (Windows Task Scheduler)
+
+### Phase 2 — Capture Anywhere & Obsidian 1.14+ Upgrades (v0.2, Implemented)
+- Durable `httpx` Telegram Bot API long-polling (`update_id` persistence, chat allowlist, caption + reply-to-ack notes)
+- Unified notifier for `auth_expired` alerts and completion summaries
+- Obsidian `1.14+` Kanban (`Workflow`) + `Unchanged for 14+ Days` stale inbox in `vault/triage.base`
+- Context-aware `this.file` Base embeds inside generated `vault/concepts/*.md` notes
+- GitHub Actions CI (`ruff` + `pytest`)
+
+### Phase 3 — Knowledge Graph Evolution (Planned)
+- Canonical concept deduplication, merging, and renaming tools
+- Cross-Reel relationship extraction and structured provenance claims
+
+### Phase 4 — Intelligence & Hybrid Retrieval (Planned)
+- Local embeddings + hybrid FTS5 + vector + graph retrieval (`reel-mind ask`)
+- Explicit human-correction feedback loop & non-destructive quality recommendations
+
+### Phase 5 — Ecosystem & UX (Planned)
+- Local web dashboard (keyboard-driven triage & queue monitor)
+- Source-adapter architecture (YouTube Shorts, articles, drop-folder watcher)
+- Backup/restore & Windows system tray companion
