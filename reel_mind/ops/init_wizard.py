@@ -191,7 +191,13 @@ def run_init(
     existing_env = _parse_env_file(env_path)
     ffmpeg_ok = detect_ffmpeg()
 
-    chosen_vault = vault_dir or str(existing_cfg.vault_dir)
+    raw_cfg_pre: dict[str, Any] = {}
+    if cfg_path.exists():
+        loaded_pre = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded_pre, dict):
+            raw_cfg_pre = loaded_pre
+
+    chosen_vault = vault_dir or str(raw_cfg_pre.get("vault_dir") or existing_cfg.vault_dir)
     chosen_url = (
         omniroute_url
         or existing_env.get("OMNIROUTE_BASE_URL")
@@ -253,10 +259,12 @@ def run_init(
     _write_env_file(env_path, env_payload)
 
     raw_cfg: dict[str, Any] = {}
+    before_dump = ""
     if cfg_path.exists():
         loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             raw_cfg = loaded
+            before_dump = yaml.safe_dump(loaded, sort_keys=False, allow_unicode=True)
 
     raw_cfg["vault_dir"] = chosen_vault
     raw_cfg.setdefault("db_path", "./data/state.db")
@@ -282,7 +290,10 @@ def run_init(
     emb_section.setdefault("model", "text-embedding-3-small")
     emb_section.setdefault("dims", 384)
 
-    atomic_write_text(cfg_path, yaml.safe_dump(raw_cfg, sort_keys=False, allow_unicode=True))
+    after_dump = yaml.safe_dump(raw_cfg, sort_keys=False, allow_unicode=True)
+    # Compare normalized Vault path so default "./vault" doesn't strip comments unnecessarily
+    if not cfg_path.exists() or after_dump != before_dump:
+        atomic_write_text(cfg_path, after_dump)
 
     drop_dir = Path(cap_section["drop_folder"])
     if not drop_dir.is_absolute():
