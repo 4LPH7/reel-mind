@@ -71,9 +71,15 @@ uv run reel-mind import-export path\to\saved_posts.json
 uv run reel-mind add "https://www.instagram.com/reel/C9SEsmYCx_M/" --note "homelab"
 uv run reel-mind process [--limit 10] [--retry-failed]
 
-# Always-on service (webhook + Telegram long-poller + single worker)
+# Always-on service (webhook + dashboard + Telegram long-poller + single worker)
 uv run reel-mind run --host 127.0.0.1 --port 8787
 uv run reel-mind serve --host 100.x.y.z --port 8787
+# Open http://127.0.0.1:8787/dashboard for keyboard triage & queue monitor
+
+# Drop-folder watcher & backups
+uv run reel-mind watch-drop --once        # Imports .txt/.md/.url drops (IG + YouTube)
+uv run reel-mind backup                   # Secret-free SQLite-safe zip in data/backups/
+uv run reel-mind restore <zip> --force
 
 # Recovery, maintenance, knowledge graph, retrieval & feedback
 uv run reel-mind auth status             # status | resume (after refreshing cookies)
@@ -95,6 +101,7 @@ All endpoints except `/health` require `X-Webhook-Secret: <REEL_MIND_WEBHOOK_SEC
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `GET` | `/dashboard` | Keyboard triage deck, queue monitor & QA UI (CSP-protected) |
 | `GET` | `/health` | Queue pending/retry counts, worker active flag, `auth_paused` state |
 | `POST` | `/ingest` | Enqueue `{ "url": "...", "note": "..." }`; returns `202 Accepted` |
 | `POST` | `/auth/resume` | Clear persisted `auth_paused` flag after cookie refresh |

@@ -46,7 +46,8 @@
 - Grounded cross-source QA synthesis with citations & timestamps (`reel-mind ask`, `GET /ask`)
 - Explicit, reversible human-correction learning loop (`reel-mind feedback sync|list|approve|undo`) & non-destructive `review-low-signal` recommendations
 
-### Phase 5 — Ecosystem & UX (Planned)
-- Local web dashboard (keyboard-driven triage & queue monitor)
-- Source-adapter architecture (YouTube Shorts, articles, drop-folder watcher)
-- Backup/restore & Windows system tray companion
+### Phase 5 — Ecosystem & UX (Implemented)
+- Source-adapter architecture (`SourceRegistry` supporting Instagram + YouTube/Shorts + drop-folder watcher `reel-mind watch-drop`)
+- Local web dashboard (`/dashboard`) with keyboard-driven triage (`1`/`2`/`3`/`X`/`J`/`K`), live queue monitor, hybrid search, and grounded `ask` QA (CSP + nonces + zero unsafe `innerHTML`)
+- SQLite-safe backup & restore (`reel-mind backup`, `reel-mind restore`) excluding secrets and temp files
+- Future optional polish: Windows system tray companion wrapper

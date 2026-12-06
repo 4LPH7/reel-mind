@@ -10,8 +10,8 @@ from typing import Any
 
 import httpx
 
+from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
 from reel_mind.config import AppConfig
-from reel_mind.ingest.url_utils import parse_instagram_url
 from reel_mind.storage.db import ReelDatabase
 from reel_mind.storage.vault_writer import patch_note_user_note
 
@@ -29,7 +29,7 @@ def extract_urls_and_note(text: str) -> tuple[list[str], str]:
     for match in URL_CANDIDATE_RE.finditer(text):
         raw = match.group(0).rstrip(".,!?:;\"'")
         try:
-            parsed = parse_instagram_url(raw)
+            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(raw)
         except ValueError:
             continue
         if parsed.canonical_url not in urls:
@@ -142,17 +142,17 @@ class TelegramPoller:
         last_shortcode = ""
         queued_shortcodes: list[str] = []
         for url in urls:
-            parsed = parse_instagram_url(url)
-            last_shortcode = parsed.shortcode
+            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(url)
+            last_shortcode = parsed.item_id
             inserted = self.db.enqueue_reel(
-                parsed.shortcode,
+                parsed.item_id,
                 parsed.canonical_url,
                 source="telegram",
                 user_note=note,
                 max_retries=self.cfg.worker.max_job_retries,
             )
             if inserted:
-                queued_shortcodes.append(parsed.shortcode)
+                queued_shortcodes.append(parsed.item_id)
 
         if self.wake_event is not None:
             self.wake_event.set()

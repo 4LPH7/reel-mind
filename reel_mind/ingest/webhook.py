@@ -9,15 +9,24 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Query, status
+from fastapi import FastAPI, Header, HTTPException, Query, Response, status
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
+from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
 from reel_mind.config import AppConfig
-from reel_mind.ingest.url_utils import SHORTCODE_RE, parse_instagram_url
+from reel_mind.ingest.url_utils import SHORTCODE_RE
+from reel_mind.interfaces.dashboard import render_dashboard_html
 from reel_mind.pipeline.runner import PipelineRunner
 from reel_mind.retrieval.ask import KnowledgeQA
 from reel_mind.retrieval.hybrid import HybridRetriever
 from reel_mind.storage.db import ReelDatabase
+from reel_mind.storage.vault_writer import (
+    list_inbox_notes,
+    prune_trashed,
+    sanitize_filename_stem,
+    set_note_triage_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +45,12 @@ class IngestResponse(BaseModel):
     url: str
     queued: bool
     status: str
+
+
+class TriageUpdateRequest(BaseModel):
+    """Triage status update from the local dashboard."""
+
+    status: str = Field(..., pattern="^(inbox|actionable|reference|archived|trash)$")
 
 
 def _verify_secret(provided: str | None, expected: str) -> None:
@@ -152,16 +167,16 @@ def create_app(
     ) -> IngestResponse:
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
         try:
-            parsed = parse_instagram_url(payload.url)
+            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(payload.url)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
 
         inserted = await asyncio.to_thread(
             active_db.enqueue_reel,
-            parsed.shortcode,
+            parsed.item_id,
             parsed.canonical_url,
             source="webhook",
             user_note=payload.note.strip(),
@@ -169,9 +184,9 @@ def create_app(
         )
         if state["wake_event"] is not None:
             state["wake_event"].set()
-        record = await asyncio.to_thread(active_db.get_reel, parsed.shortcode)
+        record = await asyncio.to_thread(active_db.get_reel, parsed.item_id)
         return IngestResponse(
-            shortcode=parsed.shortcode,
+            shortcode=parsed.item_id,
             url=parsed.canonical_url,
             queued=inserted,
             status=record.ingest_status if record else "pending",
@@ -195,7 +210,7 @@ def create_app(
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
         if not SHORTCODE_RE.match(shortcode):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Invalid shortcode format",
             )
         record = await asyncio.to_thread(active_db.get_reel, shortcode)
@@ -266,7 +281,7 @@ def create_app(
         _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
         if not SHORTCODE_RE.match(shortcode):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Invalid shortcode format",
             )
         retriever = HybridRetriever(cfg, active_db)
@@ -308,5 +323,95 @@ def create_app(
                 for s in res.sources
             ],
         }
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    async def dashboard_page() -> Response:
+        html_body, nonce = render_dashboard_html()
+        csp = (
+            f"default-src 'self'; script-src 'nonce-{nonce}'; "
+            f"style-src 'nonce-{nonce}'; img-src 'self' blob:; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        headers = {
+            "Content-Security-Policy": csp,
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
+        }
+        return HTMLResponse(content=html_body, headers=headers)
+
+    @app.get("/api/dashboard/overview")
+    async def dashboard_overview(
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        stats = await asyncio.to_thread(active_db.get_stats)
+        recent = await asyncio.to_thread(active_db.list_recent_reels, 20)
+        inbox = await asyncio.to_thread(list_inbox_notes, cfg.resolved_vault_dir, limit=50)
+        return {"stats": stats, "recent": recent, "inbox": inbox}
+
+    @app.post("/api/dashboard/triage/{shortcode}")
+    async def dashboard_triage(
+        shortcode: str,
+        payload: TriageUpdateRequest,
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        if not SHORTCODE_RE.match(shortcode):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid shortcode format",
+            )
+        updated = await asyncio.to_thread(
+            set_note_triage_status, cfg.resolved_vault_dir, shortcode, payload.status
+        )
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        return {"shortcode": shortcode, "status": payload.status}
+
+    @app.post("/api/dashboard/retry-failed")
+    async def dashboard_retry_failed(
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, int]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        reset = await asyncio.to_thread(active_db.reset_failed)
+        if reset and state["wake_event"] is not None:
+            state["wake_event"].set()
+        return {"reset": reset}
+
+    @app.post("/api/dashboard/prune")
+    async def dashboard_prune(
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        res = await asyncio.to_thread(
+            prune_trashed, cfg.resolved_vault_dir, db=active_db, dry_run=False
+        )
+        return res.__dict__
+
+    @app.get("/api/dashboard/assets/{shortcode}")
+    async def dashboard_asset(
+        shortcode: str,
+        x_webhook_secret: str | None = Header(default=None),
+    ) -> FileResponse:
+        _verify_secret(x_webhook_secret, cfg.secrets.reel_mind_webhook_secret)
+        if not SHORTCODE_RE.match(shortcode):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid shortcode format",
+            )
+        assets_dir = (cfg.resolved_vault_dir / "assets").resolve()
+        candidate = (assets_dir / f"{sanitize_filename_stem(shortcode)}.jpg").resolve()
+        if not candidate.is_relative_to(assets_dir) or not candidate.exists():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail not found")
+        return FileResponse(
+            candidate,
+            media_type="image/jpeg",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cross-Origin-Resource-Policy": "same-origin",
+            },
+        )
 
     return app

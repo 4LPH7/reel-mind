@@ -6,6 +6,8 @@ import json
 import random
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -92,12 +94,16 @@ class ReelDatabase:
         with self._connect() as conn:
             self.schema_version = apply_migrations(conn)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            yield conn
+        finally:
+            conn.close()
 
     def get_schema_version(self) -> int:
         with self._connect() as conn:
@@ -1024,6 +1030,20 @@ class ReelDatabase:
                 (shortcode,),
             ).fetchone()
             return ReelRecord.from_row(row) if row else None
+
+    def list_recent_reels(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent reels ordered by updated_at DESC for queue monitoring."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT shortcode, url, source, ingest_status, error_code, retry_count, updated_at
+                FROM reels
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def remove_fts(self, shortcode: str) -> None:
         """Remove a pruned note's FTS entry."""

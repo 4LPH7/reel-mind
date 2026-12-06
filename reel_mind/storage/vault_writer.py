@@ -417,3 +417,71 @@ def reconcile_vault(
 
     orphan_assets = _sweep_orphan_assets(vault_dir, dry_run=dry_run)
     return ReconcileResult(missing_notes=missing, orphan_assets_removed=orphan_assets)
+
+
+VALID_TRIAGE_STATUSES = {"inbox", "actionable", "reference", "archived", "trash"}
+
+
+def list_inbox_notes(vault_dir: Path, *, limit: int = 50) -> list[dict[str, Any]]:
+    """Read inbox Reel notes from Obsidian frontmatter for keyboard triage."""
+    reels_dir = vault_dir / "reels"
+    assets_dir = vault_dir / "assets"
+    if not reels_dir.exists():
+        return []
+
+    items: list[dict[str, Any]] = []
+    for md in sorted(reels_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            text = md.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        fm = _parse_frontmatter(text)
+        if str(fm.get("status", "")).strip().lower() != "inbox":
+            continue
+        shortcode = str(fm.get("id") or md.stem)
+        takeaway_match = re.search(r"\*\*Core Takeaway:\*\*\s*([^\n]+)", text)
+        takeaway = takeaway_match.group(1).strip() if takeaway_match else ""
+        cover_name = f"{sanitize_filename_stem(shortcode, fallback=md.stem)}.jpg"
+        has_cover = (assets_dir / cover_name).exists()
+        items.append(
+            {
+                "shortcode": shortcode,
+                "title": str(fm.get("title") or shortcode),
+                "category": str(fm.get("category") or "Other"),
+                "creator": str(fm.get("creator") or ""),
+                "saved_at": str(fm.get("saved_at") or ""),
+                "quality_score": fm.get("quality_score", 3),
+                "url": str(fm.get("url") or ""),
+                "tags": list(fm.get("tags") or []),
+                "core_takeaway": takeaway,
+                "has_cover": has_cover,
+            }
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+def set_note_triage_status(vault_dir: Path, shortcode: str, new_status: str) -> bool:
+    """Atomically update a Reel note's frontmatter status in Obsidian."""
+    clean_status = new_status.strip().lower()
+    if clean_status not in VALID_TRIAGE_STATUSES:
+        raise ValueError(f"Invalid triage status: {new_status!r}")
+    clean_sc = sanitize_filename_stem(shortcode, fallback="reel")
+    note_path = safe_child_path(vault_dir / "reels", f"{clean_sc}.md")
+    if not note_path.exists():
+        return False
+    text = note_path.read_text(encoding="utf-8")
+    if not text.startswith("---\n"):
+        return False
+    end = text.find("\n---", 4)
+    if end == -1:
+        return False
+    fm = yaml.safe_load(text[4:end])
+    if not isinstance(fm, dict):
+        return False
+    fm["status"] = clean_status
+    yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    body = text[end + 4 :].lstrip("\n")
+    atomic_write_text(note_path, f"---\n{yaml_block}\n---\n\n{body}")
+    return True

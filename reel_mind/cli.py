@@ -9,9 +9,10 @@ from pathlib import Path
 
 import uvicorn
 
+from reel_mind.capture.adapters import DEFAULT_SOURCE_REGISTRY
+from reel_mind.capture.drop_watcher import scan_drop_folder, watch_drop_loop
 from reel_mind.config import load_config
 from reel_mind.ingest.import_export import import_saved_posts_json
-from reel_mind.ingest.url_utils import parse_instagram_url
 from reel_mind.ingest.webhook import create_app
 from reel_mind.intelligence.feedback import (
     find_low_signal_recommendations,
@@ -26,6 +27,7 @@ from reel_mind.knowledge.concepts import (
 from reel_mind.knowledge.graph import get_concept_neighborhood, list_concept_summaries
 from reel_mind.logging_utils import configure_logging
 from reel_mind.ops.autostart import autostart_status, install_autostart, uninstall_autostart
+from reel_mind.ops.backup import create_backup, restore_backup
 from reel_mind.ops.doctor import run_doctor
 from reel_mind.ops.init_wizard import run_init
 from reel_mind.ops.lock import InstanceAlreadyRunningError, SingleInstanceLock
@@ -65,9 +67,20 @@ def _build_parser() -> argparse.ArgumentParser:
     imp = sub.add_parser("import-export", help="Import Instagram saved_posts.json")
     imp.add_argument("json_path", type=Path, help="Path to saved_posts.json")
 
-    add = sub.add_parser("add", help="Queue a single Instagram URL")
-    add.add_argument("url", help="Instagram Reel or Post URL")
+    add = sub.add_parser("add", help="Queue an Instagram or YouTube/Shorts URL")
+    add.add_argument("url", help="Instagram Reel/Post or YouTube/Shorts URL")
     add.add_argument("--note", default="", help="Optional context on why you saved it")
+
+    drop = sub.add_parser("watch-drop", help="Import links from a drop folder (.txt/.md/.url)")
+    drop.add_argument("--dir", type=Path, default=None, help="Drop folder (default: data/drop)")
+    drop.add_argument("--once", action="store_true", help="Scan once and exit")
+
+    bkp = sub.add_parser("backup", help="Create secret-free zip backup of DB, config, and vault")
+    bkp.add_argument("--output", type=Path, default=None, help="Output zip path")
+
+    rst = sub.add_parser("restore", help="Restore DB, config, and vault from a backup zip")
+    rst.add_argument("archive", type=Path, help="Backup zip file")
+    rst.add_argument("--force", action="store_true", help="Overwrite existing state.db")
 
     proc = sub.add_parser("process", help="Process queued Reels into the Obsidian vault")
     proc.add_argument("--limit", type=int, default=None, help="Max items to process")
@@ -218,19 +231,57 @@ def app(argv: list[str] | None = None) -> int:
 
     if args.command == "add":
         try:
-            parsed = parse_instagram_url(args.url)
+            parsed = DEFAULT_SOURCE_REGISTRY.parse_url(args.url)
         except ValueError as exc:
             print(f"Invalid URL: {exc}", file=sys.stderr)
             return 2
         inserted = db.enqueue_reel(
-            parsed.shortcode,
+            parsed.item_id,
             parsed.canonical_url,
-            source="cli",
+            source=f"cli:{parsed.source_type}",
             user_note=args.note.strip(),
             max_retries=cfg.worker.max_job_retries,
         )
         status_msg = "queued" if inserted else "already exists"
-        print(f"{parsed.shortcode}: {status_msg} ({parsed.canonical_url})")
+        print(f"{parsed.item_id}: {status_msg} ({parsed.canonical_url})")
+        return 0
+
+    if args.command == "watch-drop":
+        drop_dir = args.dir or (cfg.resolved_db_path.parent / "drop")
+        if args.once:
+            res = scan_drop_folder(
+                drop_dir, db, max_retries=cfg.worker.max_job_retries
+            )
+            print(json.dumps(res.__dict__, indent=2))
+            return 0
+        try:
+            watch_drop_loop(drop_dir, db, max_retries=cfg.worker.max_job_retries)
+        except KeyboardInterrupt:
+            return 0
+        return 0
+
+    if args.command == "backup":
+        res = create_backup(cfg, output_path=args.output)
+        print(
+            json.dumps(
+                {
+                    "archive": str(res.archive_path),
+                    "files": res.file_count,
+                    "bytes": res.size_bytes,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "restore":
+        res = restore_backup(cfg, args.archive, force=args.force)
+        print(
+            json.dumps(
+                {"archive": str(res.archive_path), "restored_files": res.restored_files},
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "process":
