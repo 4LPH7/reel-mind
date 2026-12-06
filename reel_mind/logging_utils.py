@@ -38,4 +38,7 @@ def configure_logging(logs_dir: Path, *, verbose: bool = False) -> Path:
 
     root.addHandler(stream_handler)
     root.addHandler(file_handler)
+    # Prevent httpx from logging full Telegram bot token URLs at INFO level.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     return log_file

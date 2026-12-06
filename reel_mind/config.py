@@ -113,6 +113,7 @@ class EnvSecrets(BaseSettings):
     omniroute_vision_model: str | None = None
     reel_mind_webhook_secret: str = ""
     telegram_bot_token: str = ""
+    telegram_allowed_chat_ids: str = ""
 
 
 class AppConfig(BaseModel):
@@ -201,5 +202,15 @@ def load_config(
         cfg.llm.model = secrets.omniroute_model
     if secrets.omniroute_vision_model:
         cfg.llm.vision_model = secrets.omniroute_vision_model
+    if secrets.telegram_allowed_chat_ids:
+        parsed_ids = [
+            int(part.strip())
+            for part in secrets.telegram_allowed_chat_ids.split(",")
+            if part.strip().lstrip("-").isdigit()
+        ]
+        if parsed_ids:
+            cfg.telegram.allowed_chat_ids = parsed_ids
+            if secrets.telegram_bot_token:
+                cfg.telegram.enabled = True
     cfg.secrets = secrets
     return cfg

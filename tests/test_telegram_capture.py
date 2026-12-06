@@ -7,7 +7,8 @@ from typing import Any
 import httpx
 
 from reel_mind.capture.telegram import TelegramPoller, extract_urls_and_note
-from reel_mind.config import AppConfig, EnvSecrets, TelegramConfig
+from reel_mind.config import AppConfig, EnvSecrets, TelegramConfig, load_config
+from reel_mind.logging_utils import configure_logging
 from reel_mind.notifications import Notifier
 from reel_mind.storage.db import ReelDatabase
 from reel_mind.storage.vault_writer import write_reel_note
@@ -154,3 +155,22 @@ def test_notifier_throttles_auth_expired_alerts(tmp_path: Path) -> None:
         assert notifier.notify_auth_expired("login required") is True
         assert notifier.notify_auth_expired("login required again") is False
         assert len(calls) == 1
+
+
+def test_env_chat_ids_and_httpx_log_suppression(tmp_path: Path) -> None:
+    import logging
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=123:ABC\nTELEGRAM_ALLOWED_CHAT_IDS=111,222\n",
+        encoding="utf-8",
+    )
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text("vault_dir: ./vault\n", encoding="utf-8")
+
+    cfg = load_config(cfg_file, env_file)
+    assert cfg.telegram.enabled is True
+    assert cfg.telegram.allowed_chat_ids == [111, 222]
+
+    configure_logging(tmp_path / "logs")
+    assert logging.getLogger("httpx").level == logging.WARNING
