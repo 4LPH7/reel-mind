@@ -1,4 +1,4 @@
-"""OmniRoute LLM classifier producing validated structured JSON for Obsidian."""
+"""OmniRoute LLM classifier producing structured knowledge, relationships, and provenance."""
 
 from __future__ import annotations
 
@@ -12,16 +12,51 @@ from pydantic import BaseModel, Field, ValidationError
 from reel_mind.config import AppConfig
 from reel_mind.storage.vault_writer import normalize_concept
 
+ALLOWED_CONTENT_TYPES = {
+    "tutorial",
+    "tip",
+    "opinion",
+    "tool_demo",
+    "news",
+    "entertainment",
+    "other",
+}
+
+
+class ConceptRelationship(BaseModel):
+    """Directed semantic relationship between two concepts."""
+
+    source: str = Field(..., min_length=1, max_length=80)
+    relation: str = Field(..., min_length=1, max_length=40)
+    target: str = Field(..., min_length=1, max_length=80)
+    evidence: str = Field(default="", max_length=240)
+
+
+class EvidenceClaim(BaseModel):
+    """Provenance-backed claim linked to optional media timestamps."""
+
+    claim: str = Field(..., min_length=1, max_length=300)
+    start_seconds: float | None = Field(default=None, ge=0.0)
+    end_seconds: float | None = Field(default=None, ge=0.0)
+
 
 class ClassificationResult(BaseModel):
-    """Structured classification schema returned by OmniRoute."""
+    """Structured classification and knowledge extraction schema."""
 
     title: str = Field(..., min_length=1, max_length=120)
+    content_type: str = Field(default="tip", max_length=32)
     category: str = Field(..., min_length=1, max_length=60)
+    quality_score: int = Field(default=3, ge=1, le=5)
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     core_takeaway: str = Field(..., min_length=1, max_length=600)
+    facts: list[str] = Field(default_factory=list, max_length=6)
+    techniques: list[str] = Field(default_factory=list, max_length=6)
     action_steps: list[str] = Field(default_factory=list, max_length=6)
+    tools: list[str] = Field(default_factory=list, max_length=6)
     tags: list[str] = Field(default_factory=list, max_length=8)
     concepts: list[str] = Field(default_factory=list, max_length=4)
+    relationships: list[ConceptRelationship] = Field(default_factory=list, max_length=6)
+    evidence: list[EvidenceClaim] = Field(default_factory=list, max_length=6)
 
 
 def _slug_tag(raw: str) -> str:
@@ -69,18 +104,28 @@ class ReelClassifier:
         concepts_str = ", ".join(canonical_concepts) if canonical_concepts else "(none yet)"
 
         system = (
-            "You organize saved Instagram Reels into concise, accurate Obsidian knowledge notes.\n"
+            "You organize saved Instagram Reels into structured Obsidian knowledge notes.\n"
             "Return ONLY a single valid JSON object with keys:\n"
             '  "title": concise descriptive title (max 80 chars),\n'
+            '  "content_type": one of [tutorial, tip, opinion, tool_demo, news, entertainment, '
+            'other],\n'
             f'  "category": exact match from [{categories_str}],\n'
+            '  "quality_score": integer 1-5 (1=fluff, 5=high-signal reusable knowledge),\n'
+            '  "confidence": float 0.0-1.0,\n'
             '  "core_takeaway": 1-2 sentence synthesis of the actual value,\n'
-            '  "action_steps": list of concrete next steps (0-4 items; [] if informational),\n'
+            '  "facts": 0-4 verified factual statements from the Reel,\n'
+            '  "techniques": 0-4 reusable workflows or patterns,\n'
+            '  "action_steps": 0-4 concrete next steps ([] if purely informational),\n'
+            '  "tools": 0-6 named tools, CLI apps, or libraries mentioned,\n'
             '  "tags": 2-6 lowercase kebab-case tags,\n'
-            '  "concepts": 1-4 high-level Obsidian Concept names for [[wikilinks]].\n'
+            '  "concepts": 1-4 high-level Obsidian Concept names for [[wikilinks]],\n'
+            '  "relationships": 0-4 objects {"source","relation","target","evidence"},\n'
+            '  "evidence": 0-4 objects {"claim","start_seconds","end_seconds"} referencing '
+            "timestamps when present.\n"
             "Rules:\n"
             "- Reuse existing canonical concepts whenever semantically matching to prevent graph "
             f"fragmentation: [{concepts_str}].\n"
-            "- Never invent facts or action steps not supported by the provided text.\n"
+            "- Never invent facts, tools, timestamps, or action steps not in the source.\n"
             "- If signal is too thin or entertainment only, use 'Other' and say so plainly."
         )
 
@@ -108,28 +153,55 @@ class ReelClassifier:
         if category not in allowed and allowed:
             category = allowed[-1]
 
+        ctype = parsed.content_type.strip().lower()
+        if ctype not in ALLOWED_CONTENT_TYPES:
+            ctype = "other"
+
         tags: list[str] = []
         for raw_tag in parsed.tags:
             slug = _slug_tag(raw_tag)
             if slug and slug not in tags:
                 tags.append(slug)
 
+        aliases = self.cfg.taxonomy.concept_aliases
         concepts: list[str] = []
         seen_c: set[str] = set()
         for raw_concept in parsed.concepts:
-            norm = normalize_concept(raw_concept, self.cfg.taxonomy.concept_aliases)
+            norm = normalize_concept(raw_concept, aliases)
             if norm and norm.lower() not in seen_c:
                 seen_c.add(norm.lower())
                 concepts.append(norm)
 
-        steps = [s.strip() for s in parsed.action_steps if s.strip()][:4]
+        rels: list[ConceptRelationship] = []
+        for rel in parsed.relationships:
+            src = normalize_concept(rel.source, aliases)
+            tgt = normalize_concept(rel.target, aliases)
+            relation = re.sub(r"\s+", "_", rel.relation.strip().lower())
+            if src and tgt and relation:
+                rels.append(
+                    ConceptRelationship(
+                        source=src,
+                        relation=relation,
+                        target=tgt,
+                        evidence=rel.evidence.strip(),
+                    )
+                )
+
         return ClassificationResult(
             title=parsed.title.strip(),
+            content_type=ctype,
             category=category,
+            quality_score=parsed.quality_score,
+            confidence=round(parsed.confidence, 2),
             core_takeaway=parsed.core_takeaway.strip(),
-            action_steps=steps,
+            facts=[s.strip() for s in parsed.facts if s.strip()][:4],
+            techniques=[s.strip() for s in parsed.techniques if s.strip()][:4],
+            action_steps=[s.strip() for s in parsed.action_steps if s.strip()][:4],
+            tools=[s.strip() for s in parsed.tools if s.strip()][:6],
             tags=tags[:6],
             concepts=concepts[:4],
+            relationships=rels[:4],
+            evidence=parsed.evidence[:4],
         )
 
     def classify(

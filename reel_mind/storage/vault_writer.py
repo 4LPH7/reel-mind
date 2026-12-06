@@ -126,9 +126,11 @@ def collect_canonical_concepts(
                 text = md.read_text(encoding="utf-8")
             except OSError:
                 continue
+            seen_in_file: set[str] = set()
             for link in WIKILINK_RE.findall(text):
                 target = link.strip()
-                if target and not target.startswith("assets/"):
+                if target and not target.startswith("assets/") and target not in seen_in_file:
+                    seen_in_file.add(target)
                     counts[target] += 1
 
     for seed in seed_concepts:
@@ -157,7 +159,11 @@ def _parse_frontmatter(markdown_text: str) -> dict[str, Any]:
 def build_concept_note_content(concept: str) -> str:
     """Build concept note with embedded Obsidian Base showing related Reels."""
     stub_fm = yaml.safe_dump({"type": "concept", "title": concept}, sort_keys=False).strip()
-    return f"---\n{stub_fm}\n---\n\n# {concept}\n\n## Related Reels\n\n{CONCEPT_EMBED_BASE}\n"
+    return (
+        f"---\n{stub_fm}\n---\n\n# {concept}\n\n"
+        f"<!-- reel-mind:auto:start -->\n## Related Reels\n\n{CONCEPT_EMBED_BASE}\n"
+        f"<!-- reel-mind:auto:end -->\n"
+    )
 
 
 def write_reel_note(
@@ -179,6 +185,14 @@ def write_reel_note(
     user_note: str = "",
     has_thumbnail: bool = False,
     concept_aliases: dict[str, str] | None = None,
+    content_type: str = "tip",
+    quality_score: int = 3,
+    confidence: float = 0.8,
+    facts: list[str] | None = None,
+    techniques: list[str] | None = None,
+    tools: list[str] | None = None,
+    relationships: list[dict[str, Any]] | None = None,
+    evidence: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Atomically write a Reel Markdown note and missing concept Base stubs."""
     aliases = concept_aliases or {}
@@ -201,10 +215,15 @@ def write_reel_note(
         "creator": creator,
         "saved_at": saved_at,
         "category": category,
+        "content_type": content_type,
+        "quality_score": quality_score,
+        "confidence": confidence,
         "tags": tags,
         "status": "inbox",
         "signal": signal,
     }
+    if tools:
+        frontmatter["tools"] = tools
     if has_thumbnail:
         frontmatter["cover"] = f"[[assets/{clean_shortcode}.jpg]]"
 
@@ -218,15 +237,43 @@ def write_reel_note(
     if user_note.strip():
         lines.extend(["", f"> **My Note:** {user_note.strip()}"])
 
+    if facts:
+        lines.extend(["", "### Key Facts", *(f"- {f}" for f in facts if f.strip())])
+
+    if techniques:
+        lines.extend(["", "### Techniques", *(f"- {t}" for t in techniques if t.strip())])
+
     if action_steps:
         lines.extend(["", "### Action Steps"])
         for step in action_steps:
             if step.strip():
                 lines.append(f"- [ ] {step.strip()}")
 
+    if tools:
+        lines.extend(["", "### Tools", ", ".join(f"`{t}`" for t in tools if t.strip())])
+
+    if relationships:
+        lines.extend(["", "### Knowledge Graph Relationships"])
+        for rel in relationships:
+            src = normalize_concept(str(rel.get("source") or ""), aliases)
+            tgt = normalize_concept(str(rel.get("target") or ""), aliases)
+            relation = str(rel.get("relation") or "").strip()
+            if src and tgt and relation:
+                lines.append(f"- [[{src}]] —*{relation}*→ [[{tgt}]]")
+
     if norm_concepts:
         links = " · ".join(f"[[{c}]]" for c in norm_concepts)
         lines.extend(["", "### Connected Concepts", links])
+
+    if evidence:
+        lines.extend(["", "### Evidence & Timestamps"])
+        for ev in evidence:
+            claim = str(ev.get("claim") or "").strip()
+            s = ev.get("start_seconds")
+            e = ev.get("end_seconds")
+            ts = f" `[{int(s)}s-{int(e)}s]`" if s is not None and e is not None else ""
+            if claim:
+                lines.append(f"- {claim}{ts}")
 
     details_parts: list[str] = []
     if caption.strip():

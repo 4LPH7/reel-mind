@@ -13,6 +13,7 @@ from shutil import rmtree
 from uuid import uuid4
 
 from reel_mind.config import AppConfig
+from reel_mind.knowledge.concepts import refresh_concept_dashboards
 from reel_mind.notifications import Notifier
 from reel_mind.pipeline.classifier import ReelClassifier
 from reel_mind.pipeline.fetcher import (
@@ -151,9 +152,14 @@ class PipelineRunner:
                 seed_concepts=self.cfg.taxonomy.seed_concepts,
                 max_concepts=self.cfg.llm.max_injected_concepts,
             )
+            prompt_transcript = (
+                transcript.format_timestamped()
+                if hasattr(transcript, "format_timestamped")
+                else transcript.text
+            )
             classified = self.classifier.classify(
                 caption=fetched.caption,
-                transcript=transcript.text,
+                transcript=prompt_transcript,
                 vision_text=vision_text,
                 user_note=record.user_note,
                 canonical_concepts=canonical,
@@ -164,6 +170,15 @@ class PipelineRunner:
             combined_transcript = "\n\n".join(
                 part for part in (transcript.text, vision_text) if part.strip()
             )
+            rel_dicts = [r.model_dump() for r in getattr(classified, "relationships", [])]
+            ev_dicts = [e.model_dump() for e in getattr(classified, "evidence", [])]
+            facts = list(getattr(classified, "facts", []))
+            techniques = list(getattr(classified, "techniques", []))
+            tools = list(getattr(classified, "tools", []))
+            content_type = str(getattr(classified, "content_type", "tip"))
+            quality_score = int(getattr(classified, "quality_score", 3))
+            confidence = float(getattr(classified, "confidence", 0.8))
+
             note_path = write_reel_note(
                 vault_dir,
                 shortcode=shortcode,
@@ -182,8 +197,27 @@ class PipelineRunner:
                 user_note=record.user_note,
                 has_thumbnail=fetched.has_thumbnail,
                 concept_aliases=self.cfg.taxonomy.concept_aliases,
+                content_type=content_type,
+                quality_score=quality_score,
+                confidence=confidence,
+                facts=facts,
+                techniques=techniques,
+                tools=tools,
+                relationships=rel_dicts,
+                evidence=ev_dicts,
             )
 
+            self.db.save_reel_knowledge(
+                shortcode,
+                content_type=content_type,
+                quality_score=quality_score,
+                confidence=confidence,
+                facts=facts,
+                techniques=techniques,
+                tools=tools,
+                relationships=rel_dicts,
+                evidence=ev_dicts,
+            )
             self.db.mark_done(
                 shortcode,
                 note_path=str(note_path),
@@ -193,6 +227,14 @@ class PipelineRunner:
                 transcript=f"{fetched.caption}\n{combined_transcript}".strip(),
                 tags=classified.tags,
             )
+            touched = set(classified.concepts)
+            for rel in rel_dicts:
+                if rel.get("source"):
+                    touched.add(str(rel["source"]))
+                if rel.get("target"):
+                    touched.add(str(rel["target"]))
+            if touched:
+                refresh_concept_dashboards(vault_dir, self.db, target_concepts=touched)
             duration_ms = int((time.monotonic() - started) * 1000)
             self.db.record_job_event(shortcode, "done", detail=signal, duration_ms=duration_ms)
             self.notifier.notify_reel_done(

@@ -75,9 +75,10 @@ uv run reel-mind process [--limit 10] [--retry-failed]
 uv run reel-mind run --host 127.0.0.1 --port 8787
 uv run reel-mind serve --host 100.x.y.z --port 8787
 
-# Recovery, maintenance & search
+# Recovery, maintenance, knowledge graph & search
 uv run reel-mind auth status             # status | resume (after refreshing cookies)
 uv run reel-mind search "reverse proxy"
+uv run reel-mind concepts list           # list | dedup | merge | rename | refresh | graph
 uv run reel-mind prune --dry-run         # Deletes status: trash notes + orphan thumbnails
 uv run reel-mind reconcile --dry-run     # Syncs deleted notes & orphan thumbnails
 uv run reel-mind stats

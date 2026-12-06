@@ -13,6 +13,13 @@ from reel_mind.config import load_config
 from reel_mind.ingest.import_export import import_saved_posts_json
 from reel_mind.ingest.url_utils import parse_instagram_url
 from reel_mind.ingest.webhook import create_app
+from reel_mind.knowledge.concepts import (
+    find_duplicate_concepts,
+    merge_concepts,
+    refresh_concept_dashboards,
+    rename_concept,
+)
+from reel_mind.knowledge.graph import get_concept_neighborhood, list_concept_summaries
 from reel_mind.logging_utils import configure_logging
 from reel_mind.ops.autostart import autostart_status, install_autostart, uninstall_autostart
 from reel_mind.ops.doctor import run_doctor
@@ -81,6 +88,29 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rec = sub.add_parser("reconcile", help="Sync DB with missing Obsidian notes and orphan assets")
     rec.add_argument("--dry-run", action="store_true", help="Report drift without mutating")
+
+    concepts_cmd = sub.add_parser("concepts", help="Inspect, deduplicate, and evolve concept graph")
+    csub = concepts_cmd.add_subparsers(dest="concepts_action", required=True)
+    csub.add_parser("list", help="List concepts by Reel count and graph edges")
+
+    cdedup = csub.add_parser("dedup", help="Find or merge duplicate concepts")
+    cdedup.add_argument("--apply", action="store_true", help="Apply suggested merges")
+    cdedup.add_argument("--dry-run", action="store_true", help="Preview merges only")
+
+    cmerge = csub.add_parser("merge", help="Merge source concept into target concept")
+    cmerge.add_argument("source")
+    cmerge.add_argument("target")
+    cmerge.add_argument("--dry-run", action="store_true")
+
+    crename = csub.add_parser("rename", help="Rename a concept across vault and DB")
+    crename.add_argument("old_name")
+    crename.add_argument("new_name")
+    crename.add_argument("--dry-run", action="store_true")
+
+    csub.add_parser("refresh", help="Refresh knowledge dashboards in concept notes")
+
+    cgraph = csub.add_parser("graph", help="Show connections, facts, and evidence for a concept")
+    cgraph.add_argument("concept")
 
     sub.add_parser("stats", help="Show queue counts from state.db")
     return parser
@@ -208,6 +238,70 @@ def app(argv: list[str] | None = None) -> int:
         result = reconcile_vault(cfg.resolved_vault_dir, db, dry_run=args.dry_run)
         print(json.dumps(result.__dict__, indent=2))
         return 0
+
+    if args.command == "concepts":
+        vault_dir = cfg.resolved_vault_dir
+        cfg_path = Path(args.config).resolve()
+        if args.concepts_action == "list":
+            summaries = list_concept_summaries(vault_dir, db)
+            print(json.dumps([s.__dict__ for s in summaries], indent=2))
+            return 0
+        if args.concepts_action == "dedup":
+            groups = find_duplicate_concepts(
+                vault_dir, concept_aliases=cfg.taxonomy.concept_aliases
+            )
+            if args.apply and not args.dry_run:
+                results = []
+                for g in groups:
+                    for dup in g.duplicates:
+                        results.append(
+                            merge_concepts(
+                                vault_dir,
+                                db,
+                                source=dup,
+                                target=g.target,
+                                config_path=cfg_path,
+                            ).__dict__
+                        )
+                refresh_concept_dashboards(vault_dir, db)
+                print(json.dumps({"merged": results}, indent=2))
+                return 0
+            print(json.dumps([g.__dict__ for g in groups], indent=2))
+            return 0
+        if args.concepts_action == "merge":
+            res = merge_concepts(
+                vault_dir,
+                db,
+                source=args.source,
+                target=args.target,
+                config_path=cfg_path,
+                dry_run=args.dry_run,
+            )
+            if not args.dry_run:
+                refresh_concept_dashboards(vault_dir, db, target_concepts={res.target})
+            print(json.dumps(res.__dict__, indent=2))
+            return 0
+        if args.concepts_action == "rename":
+            res = rename_concept(
+                vault_dir,
+                db,
+                old_name=args.old_name,
+                new_name=args.new_name,
+                config_path=cfg_path,
+                dry_run=args.dry_run,
+            )
+            if not args.dry_run:
+                refresh_concept_dashboards(vault_dir, db, target_concepts={res.target})
+            print(json.dumps(res.__dict__, indent=2))
+            return 0
+        if args.concepts_action == "refresh":
+            count = refresh_concept_dashboards(vault_dir, db)
+            print(json.dumps({"refreshed_concepts": count}, indent=2))
+            return 0
+        if args.concepts_action == "graph":
+            hood = get_concept_neighborhood(vault_dir, db, args.concept)
+            print(json.dumps(hood.__dict__, indent=2))
+            return 0
 
     if args.command == "stats":
         print(json.dumps(db.get_stats(), indent=2))

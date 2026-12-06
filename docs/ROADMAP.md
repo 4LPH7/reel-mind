@@ -33,9 +33,11 @@
 - Context-aware `this.file` Base embeds inside generated `vault/concepts/*.md` notes
 - GitHub Actions CI (`ruff` + `pytest`)
 
-### Phase 3 — Knowledge Graph Evolution (Planned)
-- Canonical concept deduplication, merging, and renaming tools
-- Cross-Reel relationship extraction and structured provenance claims
+### Phase 3 — Knowledge Graph Evolution (Implemented)
+- Structured extraction (`content_type`, `quality_score`, `confidence`, `facts`, `techniques`, `tools`, `relationships`, timestamped `evidence`)
+- Context-aware concept dashboards aggregating facts, techniques, tools, graph edges, and `this.file` Base embeds while preserving user notes
+- Canonical concept deduplication (`reel-mind concepts dedup`), merging (`merge`), renaming (`rename`), and graph inspection (`graph`)
+- Cross-Reel relationship edges & evidence provenance stored in SQLite (`reel_knowledge`, `concept_edges`)
 
 ### Phase 4 — Intelligence & Hybrid Retrieval (Planned)
 - Local embeddings + hybrid FTS5 + vector + graph retrieval (`reel-mind ask`)

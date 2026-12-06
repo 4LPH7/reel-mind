@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from reel_mind.storage.migrations import apply_migrations
 
@@ -681,6 +683,155 @@ class ReelDatabase:
                 (bot_ack_message_id,),
             ).fetchone()
             return str(row["shortcode"]) if row else None
+
+    def save_reel_knowledge(
+        self,
+        shortcode: str,
+        *,
+        content_type: str,
+        quality_score: int,
+        confidence: float,
+        facts: list[str],
+        techniques: list[str],
+        tools: list[str],
+        relationships: list[dict[str, Any]],
+        evidence: list[dict[str, Any]],
+    ) -> None:
+        """Persist structured knowledge and cross-concept edges for one Reel."""
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO reel_knowledge (
+                        shortcode, content_type, quality_score, confidence,
+                        facts_json, techniques_json, tools_json,
+                        relationships_json, evidence_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(shortcode) DO UPDATE SET
+                        content_type = excluded.content_type,
+                        quality_score = excluded.quality_score,
+                        confidence = excluded.confidence,
+                        facts_json = excluded.facts_json,
+                        techniques_json = excluded.techniques_json,
+                        tools_json = excluded.tools_json,
+                        relationships_json = excluded.relationships_json,
+                        evidence_json = excluded.evidence_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        shortcode,
+                        content_type,
+                        quality_score,
+                        confidence,
+                        json.dumps(facts),
+                        json.dumps(techniques),
+                        json.dumps(tools),
+                        json.dumps(relationships),
+                        json.dumps(evidence),
+                        now,
+                    ),
+                )
+                conn.execute("DELETE FROM concept_edges WHERE shortcode = ?", (shortcode,))
+                for rel in relationships:
+                    src = str(rel.get("source") or "").strip()
+                    relation = str(rel.get("relation") or "").strip()
+                    tgt = str(rel.get("target") or "").strip()
+                    ev = str(rel.get("evidence") or "").strip()
+                    if src and relation and tgt:
+                        conn.execute(
+                            """
+                            INSERT INTO concept_edges (
+                                shortcode, source_concept, relation, target_concept,
+                                evidence, created_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (shortcode, src, relation, tgt, ev, now),
+                        )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    def get_reel_knowledge(self, shortcode: str) -> dict[str, Any] | None:
+        """Fetch structured knowledge payload for a shortcode."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM reel_knowledge WHERE shortcode = ?",
+                (shortcode,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "shortcode": row["shortcode"],
+                "content_type": row["content_type"],
+                "quality_score": row["quality_score"],
+                "confidence": row["confidence"],
+                "facts": json.loads(row["facts_json"]),
+                "techniques": json.loads(row["techniques_json"]),
+                "tools": json.loads(row["tools_json"]),
+                "relationships": json.loads(row["relationships_json"]),
+                "evidence": json.loads(row["evidence_json"]),
+                "updated_at": row["updated_at"],
+            }
+
+    def list_concept_edges(self, concept: str | None = None) -> list[dict[str, Any]]:
+        """List concept edges, optionally filtered case-insensitively by concept."""
+        with self._connect() as conn:
+            if concept:
+                rows = conn.execute(
+                    """
+                    SELECT e.*, COALESCE(r.url, '') AS url
+                    FROM concept_edges AS e
+                    LEFT JOIN reels AS r ON r.shortcode = e.shortcode
+                    WHERE LOWER(e.source_concept) = LOWER(?)
+                       OR LOWER(e.target_concept) = LOWER(?)
+                    ORDER BY e.id ASC
+                    """,
+                    (concept, concept),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT e.*, COALESCE(r.url, '') AS url
+                    FROM concept_edges AS e
+                    LEFT JOIN reels AS r ON r.shortcode = e.shortcode
+                    ORDER BY e.id ASC
+                    """
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def rename_concept_in_edges(self, old_name: str, new_name: str) -> int:
+        """Update concept_edges references when merging or renaming a concept."""
+        updated = 0
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                cur1 = conn.execute(
+                    """
+                    UPDATE concept_edges
+                    SET source_concept = ?
+                    WHERE LOWER(source_concept) = LOWER(?)
+                    """,
+                    (new_name, old_name),
+                )
+                cur2 = conn.execute(
+                    """
+                    UPDATE concept_edges
+                    SET target_concept = ?
+                    WHERE LOWER(target_concept) = LOWER(?)
+                    """,
+                    (new_name, old_name),
+                )
+                updated = cur1.rowcount + cur2.rowcount
+                conn.execute("COMMIT;")
+                return updated
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
 
     def get_reel(self, shortcode: str) -> ReelRecord | None:
         """Fetch a single reel by shortcode."""

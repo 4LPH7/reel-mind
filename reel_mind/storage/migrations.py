@@ -124,9 +124,54 @@ def _migrate_0002_leases_retries_and_state(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_0003_knowledge_graph(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reel_knowledge (
+            shortcode TEXT PRIMARY KEY,
+            content_type TEXT NOT NULL DEFAULT 'tip',
+            quality_score INTEGER NOT NULL DEFAULT 3,
+            confidence REAL NOT NULL DEFAULT 0.8,
+            facts_json TEXT NOT NULL DEFAULT '[]',
+            techniques_json TEXT NOT NULL DEFAULT '[]',
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            relationships_json TEXT NOT NULL DEFAULT '[]',
+            evidence_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS concept_edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shortcode TEXT NOT NULL,
+            source_concept TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            target_concept TEXT NOT NULL,
+            evidence TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_concept_edges_src
+        ON concept_edges (source_concept);
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_concept_edges_tgt
+        ON concept_edges (target_concept);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "initial", _migrate_0001_initial),
     (2, "leases_retries_and_state", _migrate_0002_leases_retries_and_state),
+    (3, "knowledge_graph", _migrate_0003_knowledge_graph),
 ]
 
 

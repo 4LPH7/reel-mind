@@ -36,7 +36,7 @@ def test_migrations_upgrade_legacy_v1_schema(tmp_path: Path) -> None:
         )
 
     db = ReelDatabase(db_path)
-    assert db.get_schema_version() == 2
+    assert db.get_schema_version() == 3
     assert db.integrity_check() == "ok"
     rec = db.get_reel("LEG1")
     assert rec is not None
