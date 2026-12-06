@@ -1,0 +1,31 @@
+{
+  "categories": [
+    {
+      "id": "reel-mind-cat",
+      "name": "Reel Mind",
+      "shortcuts": [
+        {
+          "id": "save-to-reel-mind",
+          "name": "Save to Reel Mind",
+          "method": "POST",
+          "url": "http://<TAILSCALE_OR_LAN_IP>:8787/ingest",
+          "headers": [
+            {
+              "key": "X-Webhook-Secret",
+              "value": "<REEL_MIND_WEBHOOK_SECRET>"
+            },
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "bodyContent": "{\"url\": \"{shared_url}\", \"note\": \"\"}",
+          "requestBodyType": "custom_text",
+          "contentType": "application/json",
+          "launcherShortcut": false,
+          "quickSettingsTileShortcut": false
+        }
+      ]
+    }
+  ]
+}

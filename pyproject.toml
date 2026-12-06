@@ -1,11 +1,11 @@
 [project]
 name = "reel-mind"
 version = "0.6.0"
-description = "Local Instagram Saved & Share Sheet pipeline to an Obsidian knowledge graph"
+description = "Local-first personal knowledge engine turning Instagram Reels, YouTube Shorts, Web Articles, and Telegram shares into an Obsidian knowledge graph"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "ARUL G" }]
-keywords = ["instagram", "reels", "obsidian", "knowledge-graph", "faster-whisper", "yt-dlp", "fastapi"]
+keywords = ["instagram", "reels", "youtube", "obsidian", "knowledge-graph", "faster-whisper", "yt-dlp", "fastapi", "telegram", "rag"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi>=0.115,<1.0",
