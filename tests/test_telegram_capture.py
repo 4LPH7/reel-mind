@@ -174,3 +174,28 @@ def test_env_chat_ids_and_httpx_log_suppression(tmp_path: Path) -> None:
 
     configure_logging(tmp_path / "logs")
     assert logging.getLogger("httpx").level == logging.WARNING
+
+
+def _load_with_env(tmp_path: Path, env_text: str) -> AppConfig:
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "telegram:\n  enabled: false\n  allowed_chat_ids: []\n", encoding="utf-8"
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text(env_text, encoding="utf-8")
+    return load_config(cfg_file, env_file)
+
+
+def test_negative_group_chat_id_parsed(tmp_path: Path) -> None:
+    cfg = _load_with_env(
+        tmp_path, "TELEGRAM_BOT_TOKEN=x\nTELEGRAM_ALLOWED_CHAT_IDS=-1001234567890,42\n"
+    )
+    assert cfg.telegram.enabled is True
+    assert cfg.telegram.allowed_chat_ids == [-1001234567890, 42]
+
+
+def test_chat_ids_without_token_stay_disabled(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg = _load_with_env(tmp_path, "TELEGRAM_ALLOWED_CHAT_IDS=42\n")
+    assert cfg.telegram.enabled is False
+    assert cfg.telegram.allowed_chat_ids == [42]

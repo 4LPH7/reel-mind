@@ -200,13 +200,22 @@ class KnowledgeStoreMixin:
                 (shortcode, model, dims, vector_bytes, content_hash, _utc_now_iso()),
             )
 
-    def get_embedding_hash(self, shortcode: str) -> str | None:
+    def get_embedding_meta(self, shortcode: str) -> tuple[str, str] | None:
+        """Return (content_hash, model) of the stored embedding, or None."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT content_hash FROM reel_embeddings WHERE shortcode = ?",
+                "SELECT content_hash, model FROM reel_embeddings WHERE shortcode = ?",
                 (shortcode,),
             ).fetchone()
-            return str(row["content_hash"]) if row else None
+            return (str(row["content_hash"]), str(row["model"])) if row else None
+
+    def embedding_counts_by_model(self) -> dict[str, int]:
+        """Return stored embedding row counts keyed by model id, largest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT model, COUNT(*) AS n FROM reel_embeddings GROUP BY model ORDER BY n DESC"
+            ).fetchall()
+        return {str(r["model"]): int(r["n"]) for r in rows}
 
     def list_embeddings(self, model: str | None = None) -> list[tuple[str, str, int, bytes]]:
         """Return (shortcode, model, dims, vector_bytes) for stored embeddings."""

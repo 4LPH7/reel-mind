@@ -60,6 +60,24 @@ def test_doctor_reports_checks(tmp_path: Path, monkeypatch) -> None:
     assert checks["vault"].status == "ok"
 
 
+def test_doctor_reports_per_model_counts(tmp_path: Path, monkeypatch) -> None:
+    cfg = load_config(tmp_path / "missing.yaml", None)
+    cfg.base_dir = tmp_path
+    db = ReelDatabase(cfg.resolved_db_path)
+    monkeypatch.setattr("reel_mind.ops.doctor.subprocess.run", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout="ffmpeg version 7.0"
+    ))
+    vec = bytes(128 * 4)
+    for sc, model in (("AAA111", "local_hash:128"), ("BBB222", "text-embedding-3-small")):
+        db.enqueue_reel(sc, f"https://www.instagram.com/reel/{sc}/", source="cli")
+        db.save_embedding(sc, model=model, dims=128, vector_bytes=vec, content_hash=sc)
+
+    check = {c.name: c for c in run_doctor(cfg, db, probe_ig=False)}["embeddings"]
+    assert check.status == "warn"
+    assert "local_hash:128: 1" in check.detail
+    assert "text-embedding-3-small: 1" in check.detail
+
+
 def test_single_instance_lock_blocks_second_holder(tmp_path: Path) -> None:
     lock_file = tmp_path / "worker.lock"
     first = SingleInstanceLock(lock_file)

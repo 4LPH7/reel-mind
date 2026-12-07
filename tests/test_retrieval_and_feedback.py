@@ -1,5 +1,6 @@
 """Tests for Phase 4 embeddings, hybrid retrieval, ask synthesis, and feedback loop."""
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,9 +13,13 @@ from reel_mind.intelligence.feedback import (
     format_feedback_examples,
     sync_feedback_from_vault,
 )
+from reel_mind.retrieval import embeddings as embeddings_module
 from reel_mind.retrieval.ask import KnowledgeQA
 from reel_mind.retrieval.embeddings import (
     EmbeddingProvider,
+    build_reel_embedding_text,
+    content_sha256,
+    index_reel_embedding,
     local_hash_embed,
     reindex_all_embeddings,
 )
@@ -120,6 +125,85 @@ def _seed_sample_vault(tmp_path: Path) -> tuple[AppConfig, ReelDatabase]:
             tags=[t.lower() for t in tools],
         )
     return cfg, db
+
+
+class FakeEmbeddingClient:
+    """OmniRoute stand-in whose vectors share local_hash space; only the model id differs."""
+
+    def __init__(self, dims: int) -> None:
+        def create(model: str, input: str) -> SimpleNamespace:
+            vec = local_hash_embed(input, dims=dims).tolist()
+            return SimpleNamespace(data=[SimpleNamespace(embedding=vec)])
+
+        self.embeddings = SimpleNamespace(create=create)
+
+
+class FailingEmbeddingClient:
+    """OmniRoute stand-in that is always down."""
+
+    def __init__(self) -> None:
+        def create(**_kwargs: object) -> None:
+            raise RuntimeError("down")
+
+        self.embeddings = SimpleNamespace(create=create)
+
+
+def _with_provider(cfg: AppConfig, provider: str) -> AppConfig:
+    copy = cfg.model_copy(deep=True)
+    copy.embeddings.provider = provider
+    return copy
+
+
+def test_provider_change_reembeds_stored_reel(tmp_path: Path) -> None:
+    cfg, db = _seed_sample_vault(tmp_path)
+    text = "docker ollama security"
+    assert index_reel_embedding(db, EmbeddingProvider(cfg), "SEC01", text) is True
+
+    remote = EmbeddingProvider(_with_provider(cfg, "omniroute"), client=FakeEmbeddingClient(128))
+    assert index_reel_embedding(db, remote, "SEC01", text) is True
+    assert db.get_embedding_meta("SEC01") == (content_sha256(text), "text-embedding-3-small")
+    assert index_reel_embedding(db, remote, "SEC01", text) is False
+
+
+def test_empty_text_is_not_indexed(tmp_path: Path) -> None:
+    cfg, db = _seed_sample_vault(tmp_path)
+    assert index_reel_embedding(db, EmbeddingProvider(cfg), "SEC02", "   ") is False
+    assert db.get_embedding_meta("SEC02") is None
+
+
+def test_offline_query_ignores_other_model_rows(tmp_path: Path) -> None:
+    cfg, db = _seed_sample_vault(tmp_path)
+    remote = EmbeddingProvider(_with_provider(cfg, "omniroute"), client=FakeEmbeddingClient(128))
+    for item in db.list_all_knowledge_with_meta():
+        index_reel_embedding(db, remote, item["shortcode"], build_reel_embedding_text(item))
+
+    offline = HybridRetriever(cfg, db, provider=EmbeddingProvider(cfg)).search("docker", limit=5)
+    assert all("vector" not in h.reasons for h in offline)
+    online = HybridRetriever(cfg, db, provider=remote).search("docker", limit=5)
+    assert any("vector" in h.reasons for h in online)
+
+
+def test_auto_fallback_warns_once(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(embeddings_module, "_fallback_warned", False, raising=False)
+    cfg, _db = _seed_sample_vault(tmp_path)
+    provider = EmbeddingProvider(_with_provider(cfg, "auto"), client=FailingEmbeddingClient())
+    with caplog.at_level(logging.WARNING, logger="reel_mind.retrieval.embeddings"):
+        models = [provider.embed_text("docker")[0] for _ in range(2)]
+    assert models == ["local_hash:128", "local_hash:128"]
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_fallback_warns_again_after_recovery(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(embeddings_module, "_fallback_warned", False, raising=False)
+    cfg, _db = _seed_sample_vault(tmp_path)
+    provider = EmbeddingProvider(_with_provider(cfg, "auto"), client=FailingEmbeddingClient())
+    with caplog.at_level(logging.WARNING, logger="reel_mind.retrieval.embeddings"):
+        provider.embed_text("docker")  # outage 1
+        provider._client = FakeEmbeddingClient(128)
+        assert provider.embed_text("docker")[0] == "text-embedding-3-small"  # recovered
+        provider._client = FailingEmbeddingClient()
+        provider.embed_text("docker")  # outage 2
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
 
 
 def test_local_embeddings_hybrid_search_related_and_ask(tmp_path: Path) -> None:

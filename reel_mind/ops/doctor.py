@@ -140,12 +140,19 @@ def run_doctor(cfg: AppConfig, db: ReelDatabase, *, probe_ig: bool = False) -> l
     checks.append(_check_ig_cookies(cfg, probe_ig=probe_ig))
 
     stats = db.get_stats()
-    emb_count = len(db.list_embeddings())
+    counts = db.embedding_counts_by_model()
+    per_model = ", ".join(f"{model}: {n}" for model, n in counts.items()) or "none"
+    mixed = len(counts) > 1
+    emb_detail = (
+        f"provider={cfg.embeddings.provider}, indexed={sum(counts.values())} ({per_model})"
+    )
+    if mixed:
+        emb_detail += "; mixed models, run reel-mind embed"
     checks.append(
         DoctorCheck(
             "embeddings",
-            "ok",
-            f"provider={cfg.embeddings.provider}, indexed={emb_count}",
+            "warn" if mixed else "ok",
+            emb_detail,
         )
     )
     drop_dir = cfg.resolved_drop_dir

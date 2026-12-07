@@ -15,6 +15,7 @@ from reel_mind.storage.db import ReelDatabase
 
 logger = logging.getLogger(__name__)
 TOKEN_RE = re.compile(r"[a-z0-9_+#.-]{2,}")
+_fallback_warned = False  # warn once per process when auto mode falls back to local_hash
 
 
 def local_hash_embed(text: str, dims: int = 384) -> np.ndarray:
@@ -83,16 +84,24 @@ class EmbeddingProvider:
             )
         return self._client
 
+    def _uses_omniroute(self) -> bool:
+        mode = self.cfg.embeddings.provider.strip().lower()
+        has_key = bool(self.cfg.secrets.omniroute_api_key) or (self._client is not None)
+        return mode == "omniroute" or (mode == "auto" and has_key)
+
+    def expected_model(self) -> str:
+        """Model id embed_text returns when it does not fall back."""
+        if self._uses_omniroute():
+            return self.cfg.embeddings.model
+        return f"local_hash:{self.cfg.embeddings.dims}"
+
     def embed_text(self, text: str) -> tuple[str, np.ndarray]:
         """Return (model_id, normalized_float32_vector)."""
+        global _fallback_warned
         mode = self.cfg.embeddings.provider.strip().lower()
         dims = self.cfg.embeddings.dims
 
-        if mode == "local_hash":
-            return f"local_hash:{dims}", local_hash_embed(text, dims=dims)
-
-        has_key = bool(self.cfg.secrets.omniroute_api_key) or (self._client is not None)
-        if mode == "omniroute" or (mode == "auto" and has_key):
+        if self._uses_omniroute():
             try:
                 client = self._get_client()
                 resp = client.embeddings.create(
@@ -103,11 +112,14 @@ class EmbeddingProvider:
                 norm = float(np.linalg.norm(arr))
                 if norm > 0.0:
                     arr /= norm
+                _fallback_warned = False  # re-arm so a later outage warns again
                 return self.cfg.embeddings.model, arr
             except Exception as exc:
                 if mode == "omniroute":
                     raise
-                logger.debug("Falling back to local_hash embeddings: %s", exc)
+                if not _fallback_warned:
+                    logger.warning("OmniRoute embeddings unavailable; using local_hash (%s)", exc)
+                    _fallback_warned = True
 
         return f"local_hash:{dims}", local_hash_embed(text, dims=dims)
 
@@ -122,7 +134,9 @@ def index_reel_embedding(
     if not text.strip():
         return False
     c_hash = content_sha256(text)
-    if db.get_embedding_hash(shortcode) == c_hash:
+    # ponytail: auto-mode rows stored during an outage stay local_hash; each manual
+    # `reel-mind embed` retries OmniRoute for them (fails fast when it is down).
+    if db.get_embedding_meta(shortcode) == (c_hash, provider.expected_model()):
         return False
     model_id, vec = provider.embed_text(text)
     db.save_embedding(
