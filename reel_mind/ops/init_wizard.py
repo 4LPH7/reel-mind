@@ -249,6 +249,7 @@ def run_init(
 
     webhook_secret = existing_env.get("REEL_MIND_WEBHOOK_SECRET") or secrets.token_urlsafe(32)
     env_payload = {
+        **existing_env,  # keep keys the wizard does not manage
         "OMNIROUTE_BASE_URL": chosen_url,
         "OMNIROUTE_API_KEY": chosen_key,
         "OMNIROUTE_MODEL": chosen_model,
@@ -256,6 +257,10 @@ def run_init(
         "REEL_MIND_WEBHOOK_SECRET": webhook_secret,
         "TELEGRAM_BOT_TOKEN": chosen_tg_token,
     }
+    # Chat IDs are personal: they live in gitignored .env, never in config.yaml.
+    # load_config enables Telegram when both the token and these IDs are set.
+    if chat_ids:
+        env_payload["TELEGRAM_ALLOWED_CHAT_IDS"] = ",".join(str(cid) for cid in chat_ids)
     _write_env_file(env_path, env_payload)
 
     raw_cfg: dict[str, Any] = {}
@@ -275,8 +280,8 @@ def run_init(
     llm_section["model"] = chosen_model
 
     tg_section = raw_cfg.setdefault("telegram", {})
-    tg_section["enabled"] = bool(chosen_tg_token and chat_ids)
-    tg_section["allowed_chat_ids"] = chat_ids
+    tg_section["enabled"] = False  # turned on at load time from .env
+    tg_section["allowed_chat_ids"] = []  # migrates any old IDs out of YAML
     tg_section.setdefault("poll_timeout_sec", 30)
     tg_section.setdefault("notify_on_complete", True)
 

@@ -42,6 +42,28 @@ def test_non_interactive_init_creates_config_env_and_vault(tmp_path: Path, monke
     assert loaded.telegram.allowed_chat_ids == [999001]
     assert loaded.secrets.omniroute_api_key == "test-key"
     assert loaded.secrets.reel_mind_webhook_secret != ""
+    assert "999001" not in cfg_path.read_text(encoding="utf-8")  # personal ID stays out of YAML
+
+
+def test_init_keeps_env_keys_and_moves_yaml_chat_ids(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("reel_mind.ops.init_wizard.detect_ffmpeg", lambda: True)
+    monkeypatch.setattr("reel_mind.ops.init_wizard.probe_omniroute_models", lambda *_a: [])
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        "telegram:\n  enabled: true\n  allowed_chat_ids: [555]\n", encoding="utf-8"
+    )
+    env_path = tmp_path / ".env"
+    env_path.write_text("TELEGRAM_BOT_TOKEN=1:A\nMY_EXTRA=keep\n", encoding="utf-8")
+
+    run_init(cfg_path, non_interactive=True)
+
+    env_text = env_path.read_text(encoding="utf-8")
+    assert "MY_EXTRA=keep" in env_text
+    assert "TELEGRAM_ALLOWED_CHAT_IDS=555" in env_text
+    assert "555" not in cfg_path.read_text(encoding="utf-8")
+    loaded = load_config(cfg_path, env_path)
+    assert loaded.telegram.enabled is True
+    assert loaded.telegram.allowed_chat_ids == [555]
 
 
 def test_doctor_reports_checks(tmp_path: Path, monkeypatch) -> None:

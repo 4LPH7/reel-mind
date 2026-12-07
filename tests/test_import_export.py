@@ -58,3 +58,47 @@ def test_import_saved_posts_json_deduplicates(tmp_path: Path) -> None:
     assert rec.creator == "@dev_creator"
     assert rec.saved_at == "2024-12-06"
     assert rec.source == "export"
+
+
+def _label_values_entry(url: str, username: str) -> dict:
+    """One entry in the 2026 export layout (top-level list, label_values)."""
+    return {
+        "timestamp": 1733443200,
+        "media": [],
+        "label_values": [
+            {"label": "URL", "value": url, "href": url},
+            {
+                "title": "Owner",
+                "dict": [
+                    {
+                        "dict": [
+                            {"label": "URL", "value": f"https://www.instagram.com/{username}"},
+                            {"label": "Name", "value": "Some Name"},
+                            {"label": "Username", "value": username},
+                        ],
+                        "title": "",
+                    }
+                ],
+            },
+            {"label": "Caption", "value": "Docker tip"},
+        ],
+    }
+
+
+def test_import_label_values_layout(tmp_path: Path) -> None:
+    payload = [
+        _label_values_entry("https://www.instagram.com/reel/C9SEsmYCx_M/", "dev_creator"),
+        _label_values_entry("https://www.instagram.com/p/DAbCdEfGh12/", "other"),
+        {"timestamp": 1, "media": [], "label_values": [{"label": "Caption", "value": "x"}]},
+    ]
+    json_file = tmp_path / "saved_posts.json"
+    json_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    db = ReelDatabase(tmp_path / "state.db")
+    summary = import_saved_posts_json(json_file, db)
+
+    assert (summary.total, summary.inserted, summary.invalid) == (3, 2, 1)
+    rec = db.get_reel("C9SEsmYCx_M")
+    assert rec is not None
+    assert rec.creator == "@dev_creator"
+    assert rec.saved_at == "2024-12-06"

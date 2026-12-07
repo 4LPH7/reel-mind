@@ -28,7 +28,7 @@ vision_fallback:
 
 llm:
   base_url: "http://127.0.0.1:20128/v1"
-  model: "hive-fast"               # Override via OMNIROUTE_MODEL in .env
+  model: "auto/best-fast"          # OmniRoute needs provider/model ids; override via OMNIROUTE_MODEL
   vision_model: null               # Override via OMNIROUTE_VISION_MODEL; defaults to llm.model
   temperature: 0.2
   timeout_sec: 45
@@ -36,7 +36,7 @@ llm:
 
 embeddings:
   provider: "auto"                 # auto | omniroute | local_hash
-  model: "text-embedding-3-small"  # Or local Ollama model via OmniRoute
+  model: "openrouter/openai/text-embedding-3-small"  # Any OmniRoute embedding id
   dims: 384                        # Used by offline local_hash fallback
 
 telegram:

@@ -10,6 +10,23 @@ Turn your Instagram Saved graveyard, YouTube Shorts, web articles, and Telegram 
 
 > **Full walkthroughs & platform setup:** see [docs/SETUP.md](docs/SETUP.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## Use it in 3 steps
+
+1. **Install once** (needs [`uv`](https://docs.astral.sh/uv/) and `ffmpeg`):
+   ```powershell
+   git clone https://github.com/4LPH7/reel-mind.git
+   cd reel-mind
+   uv sync
+   ```
+2. **Start it:**
+   ```powershell
+   uv run reel-mind
+   ```
+   The first time, it asks a few questions (vault folder, LLM endpoint, Telegram bot). After that it checks everything, shows only what needs fixing, and keeps running in the system tray.
+3. **Share links** (Reels, Shorts, articles) to your Telegram bot from your phone. Notes appear in your Obsidian vault.
+
+Want it to start with Windows? Run `uv run reel-mind autostart install` once. Everything else is optional: `uv run reel-mind --help`.
+
 ---
 
 ## Architecture
@@ -61,7 +78,9 @@ flowchart LR
 
 ---
 
-## Quick Start
+## Manual Setup (advanced)
+
+The 3 steps above do all of this for you. Use these when you want each step on its own:
 
 ```powershell
 git clone https://github.com/4LPH7/reel-mind.git

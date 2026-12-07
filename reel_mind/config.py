@@ -49,7 +49,7 @@ class LLMConfig(BaseModel):
     """Settings for OmniRoute OpenAI-compatible inference."""
 
     base_url: str = "http://127.0.0.1:20128/v1"
-    model: str = "hive-fast"
+    model: str = "auto/best-fast"
     vision_model: str | None = None
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     timeout_sec: float = Field(default=45.0, gt=0.0)

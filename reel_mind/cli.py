@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -43,14 +44,30 @@ from reel_mind.storage.vault_writer import prune_trashed, reconcile_vault
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reel-mind",
-        description="Instagram Reel knowledge pipeline",
+        description=(
+            "Turn saved Reels, Shorts and articles into Obsidian notes.\n"
+            "Just run `reel-mind`: it sets itself up on first use, then keeps running.\n"
+            "Share links to your Telegram bot and notes appear in your vault."
+        ),
+        epilog=(
+            "Advanced commands (each has its own --help): autostart, auth, import-export, "
+            "watch-drop, backup, restore, process, serve, run, tray, embed, related, "
+            "feedback, review-low-signal, prune, reconcile, concepts, stats"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--config", default="config.yaml", help="Path to config.yaml")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="command")
 
-    init_cmd = sub.add_parser("init", help="Interactive setup wizard")
+    start_cmd = sub.add_parser(
+        "start", help="Set up if needed, check everything, then run (default)"
+    )
+    start_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
+    start_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
+
+    init_cmd = sub.add_parser("init", help="Run the setup wizard again")
     init_cmd.add_argument("--non-interactive", action="store_true", help="Accept defaults/flags")
     init_cmd.add_argument("--vault-dir", default=None, help="Target Obsidian vault folder")
     init_cmd.add_argument("--omniroute-url", default=None, help="OmniRoute /v1 base URL")
@@ -59,47 +76,58 @@ def _build_parser() -> argparse.ArgumentParser:
     doc_cmd = sub.add_parser("doctor", help="Check dependencies, DB, vault, and services")
     doc_cmd.add_argument("--probe-ig", action="store_true", help="Dry-probe Instagram cookies")
 
-    auto_cmd = sub.add_parser("autostart", help="Manage Windows Task Scheduler worker")
+    auto_cmd = sub.add_parser("autostart", description="Manage Windows Task Scheduler worker")
     auto_cmd.add_argument("action", choices=["install", "uninstall", "status"])
 
-    auth_cmd = sub.add_parser("auth", help="Inspect or resume paused Instagram auth state")
+    auth_cmd = sub.add_parser("auth", description="Inspect or resume paused Instagram auth state")
     auth_cmd.add_argument("action", choices=["status", "resume"])
 
-    imp = sub.add_parser("import-export", help="Import Instagram saved_posts.json")
+    imp = sub.add_parser("import-export", description="Import Instagram saved_posts.json")
     imp.add_argument("json_path", type=Path, help="Path to saved_posts.json")
 
     add = sub.add_parser("add", help="Queue an Instagram, YouTube/Shorts, or Article URL")
     add.add_argument("url", help="Instagram, YouTube/Shorts, or web article URL")
     add.add_argument("--note", default="", help="Optional context on why you saved it")
 
-    drop = sub.add_parser("watch-drop", help="Import links from a drop folder (.txt/.md/.url)")
+    drop = sub.add_parser(
+        "watch-drop",
+        description="Import links from a drop folder (.txt/.md/.url)",
+    )
     drop.add_argument("--dir", type=Path, default=None, help="Drop folder (default: data/drop)")
     drop.add_argument("--once", action="store_true", help="Scan once and exit")
 
-    bkp = sub.add_parser("backup", help="Create secret-free zip backup of DB, config, and vault")
+    bkp = sub.add_parser(
+        "backup",
+        description="Create secret-free zip backup of DB, config, and vault",
+    )
     bkp.add_argument("--output", type=Path, default=None, help="Output zip path")
 
-    rst = sub.add_parser("restore", help="Restore DB, config, and vault from a backup zip")
+    rst = sub.add_parser("restore", description="Restore DB, config, and vault from a backup zip")
     rst.add_argument("archive", type=Path, help="Backup zip file")
     rst.add_argument("--force", action="store_true", help="Overwrite existing state.db")
 
-    proc = sub.add_parser("process", help="Process queued Reels into the Obsidian vault")
+    proc = sub.add_parser("process", description="Process queued Reels into the Obsidian vault")
     proc.add_argument("--limit", type=int, default=None, help="Max items to process")
     proc.add_argument("--retry-failed", action="store_true", help="Requeue failed/dead items")
     proc.add_argument("--error-code", default=None, help="Filter --retry-failed by error_code")
 
-    serve = sub.add_parser("serve", help="Run FastAPI webhook server")
+    serve = sub.add_parser("serve", description="Run FastAPI webhook server")
     serve.add_argument("--host", default="127.0.0.1", help="Bind address (e.g. Tailscale IP)")
     serve.add_argument("--port", type=int, default=8787, help="Port to listen on")
 
     run_cmd = sub.add_parser(
         "run",
-        help="Run background service (webhook + dashboard + Telegram + drop watcher + worker)",
+        description=(
+            "Run background service (webhook + dashboard + Telegram + drop watcher + worker)"
+        ),
     )
     run_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
     run_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
 
-    tray_cmd = sub.add_parser("tray", help="Launch Windows system tray companion + background run")
+    tray_cmd = sub.add_parser(
+        "tray",
+        description="Launch Windows system tray companion + background run",
+    )
     tray_cmd.add_argument("--host", default="127.0.0.1", help="Bind address")
     tray_cmd.add_argument("--port", type=int, default=8787, help="Webhook port")
 
@@ -108,9 +136,9 @@ def _build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=10, help="Max results")
     search.add_argument("--mode", choices=["hybrid", "fts"], default="hybrid")
 
-    sub.add_parser("embed", help="Build or refresh embeddings for all processed Reels")
+    sub.add_parser("embed", description="Build or refresh embeddings for all processed Reels")
 
-    rel = sub.add_parser("related", help="Find semantically and graph-related Reels")
+    rel = sub.add_parser("related", description="Find semantically and graph-related Reels")
     rel.add_argument("shortcode", help="Reel shortcode")
     rel.add_argument("--limit", type=int, default=5, help="Max related Reels")
 
@@ -118,7 +146,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ask.add_argument("question", help="Question to answer from your knowledge vault")
     ask.add_argument("--limit", type=int, default=6, help="Max source Reels to synthesize")
 
-    fb = sub.add_parser("feedback", help="Manage human-correction learning loop")
+    fb = sub.add_parser("feedback", description="Manage human-correction learning loop")
     fb_sub = fb.add_subparsers(dest="feedback_action", required=True)
     fb_sync = fb_sub.add_parser("sync", help="Detect edits made in Obsidian frontmatter")
     fb_sync.add_argument("--pending", action="store_true", help="Record inactive until approved")
@@ -131,21 +159,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     low = sub.add_parser(
         "review-low-signal",
-        help="List low quality_score inbox Reels as non-destructive recommendations",
+        description="List low quality_score inbox Reels as non-destructive recommendations",
     )
     low.add_argument("--max-score", type=int, default=2, choices=[1, 2, 3, 4, 5])
 
-    prune = sub.add_parser("prune", help="Delete notes marked status: trash and orphan assets")
+    prune = sub.add_parser(
+        "prune",
+        description="Delete notes marked status: trash and orphan assets",
+    )
     prune.add_argument(
         "--dry-run",
         action="store_true",
         help="List matching notes without deleting",
     )
 
-    rec = sub.add_parser("reconcile", help="Sync DB with missing Obsidian notes and orphan assets")
+    rec = sub.add_parser(
+        "reconcile",
+        description="Sync DB with missing Obsidian notes and orphan assets",
+    )
     rec.add_argument("--dry-run", action="store_true", help="Report drift without mutating")
 
-    concepts_cmd = sub.add_parser("concepts", help="Inspect, deduplicate, and evolve concept graph")
+    concepts_cmd = sub.add_parser(
+        "concepts",
+        description="Inspect, deduplicate, and evolve concept graph",
+    )
     csub = concepts_cmd.add_subparsers(dest="concepts_action", required=True)
     csub.add_parser("list", help="List concepts by Reel count and graph edges")
 
@@ -168,14 +205,65 @@ def _build_parser() -> argparse.ArgumentParser:
     cgraph = csub.add_parser("graph", help="Show connections, facts, and evidence for a concept")
     cgraph.add_argument("concept")
 
-    sub.add_parser("stats", help="Show queue counts from state.db")
+    sub.add_parser("stats", description="Show queue counts from state.db")
     return parser
+
+
+def _serve(cfg, db, *, host: str, port: int, enable_tg: bool, enable_drop: bool) -> int:
+    try:
+        with SingleInstanceLock(cfg.resolved_lock_path):
+            web_app = create_app(
+                cfg,
+                db=db,
+                enable_telegram=enable_tg,
+                enable_drop_watcher=enable_drop,
+            )
+            uvicorn.run(web_app, host=host, port=port)
+    except InstanceAlreadyRunningError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _launch(cfg, db, config_path: Path, *, host: str, port: int) -> int:
+    """Tray on Windows (runs the service in the background); plain service elsewhere."""
+    if os.name == "nt":
+        return launch_windows_tray(config_path, host=host, port=port)
+    return _serve(cfg, db, host=host, port=port, enable_tg=True, enable_drop=True)
+
+
+def _start(args: argparse.Namespace) -> int:
+    """First run: guided setup. Every run: show only problems, then start."""
+    config_path = Path(args.config).resolve()
+    if not (config_path.parent / ".env").exists():
+        print("First run: a few questions to set up Reel Mind (Enter keeps the default).")
+        run_init(args.config)
+
+    cfg = load_config(args.config)
+    configure_logging(cfg.resolved_logs_dir, verbose=args.verbose)
+    db = ReelDatabase(cfg.resolved_db_path)
+
+    problems = [c for c in run_doctor(cfg, db, probe_ig=False) if c.status != "ok"]
+    for chk in problems:
+        print(f"[{chk.status.upper()}] {chk.name}: {chk.detail}")
+    if any(c.status == "fail" for c in problems):
+        print("Fix the [FAIL] items above, then run `reel-mind` again.")
+        return 1
+
+    print(f"Reel Mind is running. Dashboard: http://{args.host}:{args.port}/dashboard")
+    print("Share links to your Telegram bot; notes land in your Obsidian vault.")
+    return _launch(cfg, db, config_path, host=args.host, port=args.port)
 
 
 def app(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command in {None, "start"}:
+        if args.command is None:
+            args.host, args.port = "127.0.0.1", 8787
+        return _start(args)
 
     if args.command == "init":
         res = run_init(
@@ -311,21 +399,14 @@ def app(argv: list[str] | None = None) -> int:
         return 1 if batch.halted_for_auth else 0
 
     if args.command in {"serve", "run"}:
-        enable_tg = args.command == "run" or cfg.telegram.enabled
-        enable_drop = args.command == "run"
-        try:
-            with SingleInstanceLock(cfg.resolved_lock_path):
-                web_app = create_app(
-                    cfg,
-                    db=db,
-                    enable_telegram=enable_tg,
-                    enable_drop_watcher=enable_drop,
-                )
-                uvicorn.run(web_app, host=args.host, port=args.port)
-        except InstanceAlreadyRunningError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        return 0
+        return _serve(
+            cfg,
+            db,
+            host=args.host,
+            port=args.port,
+            enable_tg=args.command == "run" or cfg.telegram.enabled,
+            enable_drop=args.command == "run",
+        )
 
     if args.command == "tray":
         return launch_windows_tray(Path(args.config).resolve(), host=args.host, port=args.port)

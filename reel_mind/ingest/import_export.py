@@ -38,8 +38,39 @@ def _timestamp_to_iso_date(ts: Any) -> str:
     return ""
 
 
+def _owner_username(label_values: list[Any]) -> str:
+    """Find Owner > Username in the 2026 label_values layout."""
+    for group in label_values:
+        if not (isinstance(group, dict) and group.get("title") == "Owner"):
+            continue
+        for block in group.get("dict") or []:
+            for item in (block or {}).get("dict") or []:
+                if isinstance(item, dict) and item.get("label") == "Username":
+                    return fix_meta_mojibake(str(item.get("value") or "").strip())
+    return ""
+
+
+def _extract_label_values_fields(entry: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Return (href, saved_at, creator) from a 2026-style entry with label_values."""
+    label_values = entry.get("label_values")
+    if not isinstance(label_values, list):
+        return None
+    href = ""
+    for item in label_values:
+        if isinstance(item, dict) and item.get("label") == "URL":
+            href = str(item.get("href") or item.get("value") or "").strip()
+            break
+    if not href:
+        return None
+    username = _owner_username(label_values)
+    creator = f"@{username.lstrip('@')}" if username else ""
+    return href, _timestamp_to_iso_date(entry.get("timestamp")), creator
+
+
 def _extract_entry_fields(entry: dict[str, Any]) -> tuple[str, str, str] | None:
-    """Return (href, saved_at, creator_hint) from one saved_saved_media entry."""
+    """Return (href, saved_at, creator_hint) from one saved entry (old or 2026 layout)."""
+    if "label_values" in entry:
+        return _extract_label_values_fields(entry)
     string_map = entry.get("string_map_data")
     if not isinstance(string_map, dict):
         return None
