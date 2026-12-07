@@ -90,7 +90,12 @@ def _format_upload_date(raw: str | None) -> str:
 
 
 def _format_creator(info: dict[str, Any]) -> str:
-    raw = str(info.get("uploader_id") or info.get("channel") or info.get("uploader") or "").strip()
+    """Prefer a readable handle; Instagram's uploader_id is a numeric account id."""
+    candidates = (info.get("channel"), info.get("uploader_id"), info.get("uploader"))
+    raw = next(
+        (s for s in (str(c or "").strip() for c in candidates) if s and not s.isdigit()),
+        "",
+    )
     if not raw:
         return ""
     return raw if raw.startswith("@") else f"@{raw}"

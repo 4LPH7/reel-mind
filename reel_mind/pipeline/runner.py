@@ -178,7 +178,7 @@ class PipelineRunner:
                     part for part in (transcript.text, vision_text) if part.strip()
                 )
                 saved_at = record.saved_at or fetched.upload_date
-                creator = fetched.creator or record.creator
+                creator = record.creator or fetched.creator  # export username wins
                 has_thumbnail = fetched.has_thumbnail
 
             vault_dir = self.cfg.resolved_vault_dir

@@ -8,7 +8,26 @@ from yt_dlp.utils import DownloadError
 
 from reel_mind.cli import app as cli_app
 from reel_mind.config import AppConfig
-from reel_mind.pipeline.fetcher import FetchError, classify_ytdlp_error, fetch_reel
+from reel_mind.pipeline.fetcher import (
+    FetchError,
+    _format_creator,
+    classify_ytdlp_error,
+    fetch_reel,
+)
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        ({"uploader_id": "25538396100", "channel": "dev_creator", "uploader": "D"}, "@dev_creator"),
+        ({"uploader_id": "25538396100", "uploader": "Dev Creator"}, "@Dev Creator"),
+        ({"uploader_id": "MrBeast6000", "channel": "MrBeast"}, "@MrBeast"),
+        ({"uploader_id": "25538396100"}, ""),
+        ({}, ""),
+    ],
+)
+def test_format_creator_prefers_handle_over_numeric_id(info: dict, expected: str) -> None:
+    assert _format_creator(info) == expected
 
 
 @pytest.mark.parametrize(
