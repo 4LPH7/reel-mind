@@ -157,6 +157,7 @@ def test_dashboard_html_csp_and_keyboard_triage_api(tmp_path: Path) -> None:
         ov = client.get("/api/dashboard/overview", headers={"X-Webhook-Secret": "dash-sec"})
         assert ov.status_code == 200
         assert ov.json()["inbox"][0]["shortcode"] == "DASH1"
+        assert ov.json()["auth"] == {"paused": False, "reason": ""}
 
         tri = client.post(
             "/api/dashboard/triage/DASH1",

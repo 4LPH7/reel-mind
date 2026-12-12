@@ -372,7 +372,13 @@ def create_app(
         stats = await asyncio.to_thread(active_db.get_stats)
         recent = await asyncio.to_thread(active_db.list_recent_reels, 20)
         inbox = await asyncio.to_thread(list_inbox_notes, cfg.resolved_vault_dir, limit=50)
-        return {"stats": stats, "recent": recent, "inbox": inbox}
+        auth_paused, auth_reason = await asyncio.to_thread(active_db.get_auth_state)
+        return {
+            "stats": stats,
+            "recent": recent,
+            "inbox": inbox,
+            "auth": {"paused": auth_paused, "reason": auth_reason},
+        }
 
     @app.post("/api/dashboard/triage/{shortcode}")
     async def dashboard_triage(

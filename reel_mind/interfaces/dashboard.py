@@ -1,4 +1,7 @@
-"""Zero-build local web dashboard for keyboard triage, queue monitor, and QA."""
+"""Zero-build local web dashboard: progress, search, inbox triage, and queue upkeep."""
+
+# Embedded HTML/CSS/JS keeps its natural line lengths.
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -10,534 +13,581 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Triage &amp; Queue | Reel Mind</title>
+  <title>Reel Mind</title>
   <style nonce="__NONCE__">
     :root {
       color-scheme: light dark;
-      --bg: #0f1115;
-      --surface: #171a21;
-      --border: #2a303c;
-      --text: #eef2f7;
-      --muted: #9aa4b2;
-      --accent: #60a5fa;
-      --good: #34d399;
-      --warn: #fbbf24;
-      --bad: #f87171;
+      --ground: #f6f4ef;
+      --surface: #fffdf8;
+      --ink: #1c1b19;
+      --muted: #5f5b53;
+      --line: #e2ddd2;
+      --accent: #b4441c;
+      --accent-ink: #ffffff;
+      --bad: #a3261b;
+      --good: #2f6b3a;
+      --serif: "Iowan Old Style", "Charter", "Palatino Linotype", Georgia, serif;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s6: 1.5rem; --s8: 2rem; --s12: 3rem;
+      --r-sm: 6px; --r-md: 10px;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+      --fast: 160ms;
     }
-    @media (prefers-color-scheme: light) {
+    @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #f6f7f9;
-        --surface: #ffffff;
-        --border: #d9dee7;
-        --text: #111827;
-        --muted: #4b5563;
-        --accent: #1d4ed8;
-        --good: #047857;
-        --warn: #b45309;
-        --bad: #b91c1c;
+        --ground: #151412;
+        --surface: #1d1c19;
+        --ink: #ece8df;
+        --muted: #a39d91;
+        --line: #2e2c27;
+        --accent: #f08a5d;
+        --accent-ink: #1c1b19;
+        --bad: #f2867a;
+        --good: #8cc79a;
       }
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
+      font: 16px/1.55 var(--sans);
+      background: var(--ground);
+      color: var(--ink);
     }
-    .visually-hidden:where(:not(:focus-within, :active)) {
-      position: absolute !important;
-      clip-path: inset(50%) !important;
-      overflow: hidden !important;
-      width: 1px !important;
-      height: 1px !important;
-      margin: -1px !important;
-      padding: 0 !important;
-      border: 0 !important;
-      white-space: nowrap !important;
+    ::selection { background: var(--accent); color: var(--accent-ink); }
+    .wrap { max-width: 680px; margin: 0 auto; padding: var(--s8) var(--s4) var(--s12); }
+    .skip {
+      position: absolute; left: -999px; top: var(--s3);
+      background: var(--accent); color: var(--accent-ink);
+      padding: var(--s2) var(--s3); border-radius: var(--r-sm);
     }
-    .skip-link:focus {
-      position: fixed;
-      top: 0.75rem;
-      left: 0.75rem;
-      padding: 0.5rem 0.9rem;
-      background: var(--accent);
-      color: #fff;
-      z-index: 100;
-      border-radius: 6px;
+    .skip:focus { left: var(--s3); }
+    :where(a, button, input, summary):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
-    :where(a:any-link, button, input, select):focus-visible {
-      outline: 3px solid var(--accent);
-      outline-offset: 3px;
+    a { color: var(--accent); text-underline-offset: 3px; }
+    h1, h2, h3 { margin: 0; text-wrap: balance; }
+    h1 { font: 600 1.5rem/1.2 var(--serif); letter-spacing: -0.01em; }
+    h2 { font-size: 1rem; font-weight: 600; }
+    h3 { font: 600 1.25rem/1.3 var(--serif); }
+    p { margin: 0; }
+    .muted { color: var(--muted); }
+    .small { font-size: 0.875rem; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
+    section { margin-block-start: var(--s8); }
+    .section-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: var(--s3); margin-block-end: var(--s3);
     }
-    header, main {
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 1rem 1.25rem;
+
+    button, .btn {
+      font: inherit; font-weight: 600; font-size: 0.9375rem;
+      min-block-size: 44px; padding: 0 var(--s4);
+      border-radius: var(--r-sm); border: 1px solid var(--line);
+      background: var(--surface); color: var(--ink); cursor: pointer;
+      display: inline-flex; align-items: center; gap: var(--s2); white-space: nowrap;
+      transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease),
+        transform var(--fast) var(--ease);
     }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1rem;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid var(--border);
+    button:hover { border-color: var(--muted); }
+    button:active { transform: scale(0.96); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+    button[aria-busy="true"] { cursor: progress; opacity: 0.7; }
+    button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+    button.primary:hover { filter: brightness(1.06); }
+    button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
+    button.quiet:hover { color: var(--ink); }
+    button.danger { color: var(--bad); }
+    kbd {
+      font: 600 0.75rem/1 var(--sans); padding: 2px 6px; border-radius: 4px;
+      border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums;
     }
-    nav ul {
-      list-style: none;
-      display: flex;
-      gap: 0.75rem;
-      margin: 0;
-      padding: 0;
+    button.primary kbd { color: inherit; border-color: currentColor; opacity: 0.8; }
+
+    input {
+      font: inherit; min-block-size: 44px; padding: 0 var(--s3);
+      border-radius: var(--r-sm); border: 1px solid var(--line);
+      background: var(--surface); color: var(--ink); inline-size: 100%;
     }
-    nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
-    .panel {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 1rem 1.25rem;
-      margin-block-start: 1.25rem;
+    input:hover { border-color: var(--muted); }
+    input[aria-invalid="true"] { border-color: var(--bad); }
+    label { display: block; font-weight: 600; margin-block-end: var(--s2); }
+
+    /* Unlock */
+    .unlock {
+      max-width: 400px; margin: 12vh auto 0; padding: var(--s6);
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md);
     }
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-      gap: 0.75rem;
-      margin-block: 0.75rem;
+    .unlock form { margin-block-start: var(--s6); display: grid; gap: var(--s3); }
+    .error { color: var(--bad); }
+
+    /* Progress */
+    .progress { margin-block-start: var(--s6); }
+    .progress p { margin-block-end: var(--s2); }
+    .bar {
+      block-size: 6px; border-radius: 3px; background: var(--line); overflow: hidden;
     }
-    .stat-card {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.65rem 0.8rem;
+    .bar span {
+      display: block; block-size: 100%; inline-size: 0; background: var(--accent);
+      transition: inline-size 400ms var(--ease);
     }
-    .stat-label { font-size: 0.8rem; color: var(--muted); }
-    .stat-value { font-size: 1.35rem; font-weight: 700; }
-    .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
-    .row-between { justify-content: space-between; }
-    .mt-sm { margin-block-start: 0.75rem; }
-    button {
-      min-block-size: 40px;
-      padding: 0.45rem 0.9rem;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-weight: 600;
-      cursor: pointer;
+    .notice {
+      margin-block-start: var(--s4); padding: var(--s3) var(--s4);
+      border-inline-start: 3px solid var(--bad); background: var(--surface);
+      border-radius: 0 var(--r-sm) var(--r-sm) 0;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3);
     }
-    button.primary { background: var(--accent); color: #fff; border-color: transparent; }
-    button.danger { border-color: var(--bad); color: var(--bad); }
-    input[type="text"], input[type="password"] {
-      min-block-size: 40px;
-      padding: 0.45rem 0.75rem;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      min-inline-size: 240px;
+
+    /* Search */
+    .search { display: flex; gap: var(--s2); }
+    .search input { flex: 1; min-inline-size: 0; }
+    .results { list-style: none; margin: var(--s4) 0 0; padding: 0; }
+    .results li { padding-block: var(--s3); border-block-end: 1px solid var(--line); }
+    .results li:last-child { border-block-end: 0; }
+    .results a { font-weight: 600; text-decoration: none; color: var(--ink); }
+    .results a:hover { color: var(--accent); text-decoration: underline; }
+    .answer {
+      margin-block-start: var(--s4); font: 1.0625rem/1.6 var(--serif);
+      white-space: pre-wrap;
     }
-    .triage-deck {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 1rem;
+
+    /* Inbox card */
+    .card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md);
+      padding: var(--s6); display: grid; gap: var(--s4);
     }
-    @media (min-width: 720px) {
-      .triage-deck.with-cover {
-        grid-template-columns: 220px minmax(0, 1fr);
-      }
+    .card.with-cover { grid-template-columns: 120px minmax(0, 1fr); align-items: start; }
+    .cover {
+      inline-size: 120px; aspect-ratio: 9 / 16; object-fit: cover;
+      border-radius: var(--r-sm); background: var(--line);
     }
-    .cover-img {
-      width: 100%;
-      max-height: 320px;
-      object-fit: cover;
-      border-radius: 8px;
-      border: 1px solid var(--border);
+    .card-body { display: grid; gap: var(--s3); min-inline-size: 0; }
+    .meta { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
+    .takeaway { font: 1.0625rem/1.6 var(--serif); }
+    .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-block-start: var(--s4); }
+    .pager { display: flex; align-items: center; gap: var(--s2); }
+    .empty {
+      padding: var(--s6); border: 1px dashed var(--line); border-radius: var(--r-md);
+      color: var(--muted);
     }
-    table { width: 100%; border-collapse: collapse; margin-block-start: 0.75rem; }
-    th, td {
-      text-align: left;
-      padding: 0.5rem 0.6rem;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.9rem;
+
+    /* Queue */
+    details { border-block-start: 1px solid var(--line); padding-block-start: var(--s4); }
+    summary { cursor: pointer; font-weight: 600; min-block-size: 44px; display: flex; align-items: center; }
+    table { inline-size: 100%; border-collapse: collapse; margin-block-start: var(--s3); font-size: 0.875rem; }
+    th, td { text-align: left; padding: var(--s2) var(--s2) var(--s2) 0; border-block-end: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 600; }
+    td.status-failed, td.status-dead_letter { color: var(--bad); }
+    td.status-done { color: var(--good); }
+    .table-scroll { overflow-x: auto; }
+
+    #toast { min-block-size: 1.5rem; margin-block-start: var(--s3); }
+
+    @media (max-width: 560px) {
+      .wrap { padding-block-start: var(--s6); }
+      .card { padding: var(--s4); }
+      .card.with-cover { grid-template-columns: minmax(0, 1fr); }
+      .cover { inline-size: 96px; }
+      .search { flex-wrap: wrap; }
+      .search input { flex-basis: 100%; }
+      .search button { flex: 1; justify-content: center; }
+      .col-source, .col-updated { display: none; }
     }
-    .muted { color: var(--muted); font-size: 0.9rem; }
-    .badge {
-      display: inline-block;
-      padding: 0.15rem 0.5rem;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      font-size: 0.8rem;
+    @media (hover: none) {
+      kbd { display: none; }
     }
-    #live-status { margin-block-start: 0.5rem; min-block-size: 1.4rem; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
+    }
   </style>
 </head>
 <body>
-  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
-  <header>
-    <div>
-      <strong>Reel Mind</strong>
-      <span class="muted">Local Knowledge &amp; Triage</span>
-    </div>
-    <nav aria-label="Primary">
-      <ul>
-        <li><a href="#triage-section">Triage Deck</a></li>
-        <li><a href="#queue-section">Queue</a></li>
-        <li><a href="#ask-section">Search &amp; Ask</a></li>
-      </ul>
-    </nav>
-  </header>
+  <a href="#main" class="skip">Skip to content</a>
 
-  <main id="main-content" tabindex="-1">
-    <h1>Reel Mind Dashboard</h1>
-
-    <section class="panel" aria-labelledby="auth-heading">
-      <h2 id="auth-heading">Session Unlock</h2>
-      <form id="secret-form" class="row">
-        <label for="secret-input">Webhook Secret</label>
-        <input id="secret-input" type="password" autocomplete="current-password" required>
-        <button type="submit" class="primary">Unlock Dashboard</button>
+  <div id="unlock-view" class="wrap" hidden>
+    <div class="unlock">
+      <h1>Reel Mind</h1>
+      <p class="muted">Enter your webhook secret to open your Reels.</p>
+      <form id="secret-form" novalidate>
+        <div>
+          <label for="secret-input">Webhook secret</label>
+          <input id="secret-input" type="password" autocomplete="current-password"
+                 aria-describedby="secret-help secret-error" required>
+        </div>
+        <p id="secret-help" class="muted small">It is <code>REEL_MIND_WEBHOOK_SECRET</code> in your <code>.env</code> file.</p>
+        <p id="secret-error" class="error small" role="alert"></p>
+        <button type="submit" class="primary" id="unlock-btn">Open dashboard</button>
       </form>
-      <p id="live-status" class="muted" role="status" aria-live="polite"></p>
-    </section>
+    </div>
+  </div>
 
-    <section id="triage-section" class="panel" aria-labelledby="triage-heading">
-      <div class="row row-between">
-        <h2 id="triage-heading">Keyboard Triage Deck (<span id="inbox-count">0</span>)</h2>
-        <span class="muted">Keys: 1 Actionable · 2 Reference · 3 Archive · X Trash · J/K Nav</span>
-      </div>
-      <div id="triage-container" class="triage-deck">
-        <p class="muted">Unlock with your webhook secret to load inbox items.</p>
-      </div>
-    </section>
+  <div id="app-view" class="wrap" hidden>
+    <header class="top">
+      <h1>Reel Mind</h1>
+      <button type="button" class="quiet small" id="lock-btn">Lock</button>
+    </header>
 
-    <section id="queue-section" class="panel" aria-labelledby="queue-heading">
-      <div class="row row-between">
-        <h2 id="queue-heading">Queue Monitor</h2>
-        <div class="row">
-          <button id="refresh-btn" type="button">Refresh</button>
-          <button id="retry-btn" type="button">Retry Failed</button>
-          <button id="resume-auth-btn" type="button">Resume Auth</button>
-          <button id="prune-btn" type="button" class="danger">Prune Trash</button>
+    <main id="main" tabindex="-1">
+      <div class="progress">
+        <p id="summary" class="num">Loading your Reels...</p>
+        <div class="bar" role="progressbar" aria-labelledby="summary" id="bar"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="bar-fill"></span></div>
+        <div id="paused" class="notice" hidden>
+          <p><strong>Downloads paused.</strong> <span id="paused-reason" class="muted"></span></p>
+          <button type="button" id="resume-btn">Resume</button>
         </div>
       </div>
-      <div id="stats-grid" class="stats-grid"></div>
-      <table>
-        <caption>Recent queue items</caption>
-        <thead>
-          <tr>
-            <th scope="col">Shortcode</th>
-            <th scope="col">Status</th>
-            <th scope="col">Source</th>
-            <th scope="col">Error</th>
-            <th scope="col">Updated</th>
-          </tr>
-        </thead>
-        <tbody id="recent-tbody"></tbody>
-      </table>
-    </section>
 
-    <section id="ask-section" class="panel" aria-labelledby="ask-heading">
-      <h2 id="ask-heading">Hybrid Search &amp; Ask</h2>
-      <form id="ask-form" class="row">
-        <label for="ask-input">Query</label>
-        <input id="ask-input" type="text" placeholder="e.g. Docker reverse proxy" required>
-        <button type="submit" class="primary">Search</button>
-        <button id="ask-qa-btn" type="button">Synthesize Answer (Ask)</button>
-      </form>
-      <div id="ask-results" class="mt-sm"></div>
-    </section>
-  </main>
+      <section aria-labelledby="search-heading">
+        <h2 id="search-heading" class="section-head">Search</h2>
+        <form id="search-form" class="search" role="search">
+          <input id="search-input" type="search" placeholder="Search your Reels   ( / )"
+                 aria-label="Search your Reels" autocomplete="off" required>
+          <button type="submit" class="primary" id="search-btn">Search</button>
+          <button type="button" id="ask-btn">Ask</button>
+        </form>
+        <div id="search-out" aria-live="polite"></div>
+      </section>
+
+      <section aria-labelledby="inbox-heading">
+        <div class="section-head">
+          <h2 id="inbox-heading">Inbox <span id="inbox-count" class="muted num"></span></h2>
+          <div class="pager" id="pager" hidden>
+            <button type="button" class="quiet" id="prev-btn" aria-label="Previous note">&larr; <kbd>K</kbd></button>
+            <span id="position" class="muted small num"></span>
+            <button type="button" class="quiet" id="next-btn" aria-label="Next note"><kbd>J</kbd> &rarr;</button>
+          </div>
+        </div>
+        <div id="inbox"></div>
+      </section>
+
+      <section aria-labelledby="queue-heading">
+        <details id="queue">
+          <summary id="queue-heading">Queue and upkeep</summary>
+          <div class="actions">
+            <button type="button" id="refresh-btn">Refresh</button>
+            <button type="button" id="retry-btn">Retry failed</button>
+            <button type="button" class="danger" id="prune-btn">Delete trashed notes</button>
+          </div>
+          <div class="table-scroll">
+            <table aria-label="Recently updated Reels">
+              <thead>
+                <tr>
+                  <th scope="col">Reel</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" class="col-source">Source</th>
+                  <th scope="col" class="col-updated">Updated</th>
+                </tr>
+              </thead>
+              <tbody id="recent"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <p id="toast" class="muted small" role="status" aria-live="polite"></p>
+    </main>
+  </div>
 
   <script nonce="__NONCE__">
     (() => {
-      const storageKey = "reel_mind_secret";
-      let secret = sessionStorage.getItem(storageKey) || "";
+      const KEY = "reel_mind_secret";
+      let secret = sessionStorage.getItem(KEY) || "";
       let inbox = [];
       let index = 0;
-      let activeCoverUrl = "";
-
-      const statusEl = document.getElementById("live-status");
-      const secretInput = document.getElementById("secret-input");
-      if (secret) secretInput.value = secret;
-
-      function announce(msg) {
-        statusEl.textContent = msg;
-      }
-
-      async function apiFetch(path, options = {}) {
-        const headers = new Headers(options.headers || {});
-        headers.set("X-Webhook-Secret", secret);
-        if (options.body && !headers.has("Content-Type")) {
-          headers.set("Content-Type", "application/json");
-        }
-        const resp = await fetch(path, { ...options, headers });
-        if (!resp.ok) {
-          const text = await resp.text();
-          throw new Error(`HTTP ${resp.status}: ${text}`);
-        }
-        return resp.json();
-      }
+      let coverUrl = "";
+      const $ = (id) => document.getElementById(id);
 
       function el(tag, props = {}, children = []) {
         const node = document.createElement(tag);
         for (const [k, v] of Object.entries(props)) {
+          if (v === null || v === undefined) continue;
           if (k === "text") node.textContent = v;
           else if (k === "className") node.className = v;
           else node.setAttribute(k, v);
         }
-        for (const child of children) {
-          if (typeof child === "string") node.appendChild(document.createTextNode(child));
-          else if (child) node.appendChild(child);
+        for (const c of children) {
+          if (c === null || c === undefined) continue;
+          node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
         }
         return node;
       }
 
-      function renderTriage() {
-        const container = document.getElementById("triage-container");
-        const countEl = document.getElementById("inbox-count");
-        countEl.textContent = String(inbox.length);
-        container.replaceChildren();
-        container.classList.remove("with-cover");
+      function toast(msg) { $("toast").textContent = msg; }
 
-        if (inbox.length === 0) {
-          container.appendChild(el("p", { className: "muted", text: "Inbox is empty." }));
+      class AuthError extends Error {}
+
+      async function api(path, options = {}) {
+        const headers = new Headers(options.headers || {});
+        headers.set("X-Webhook-Secret", secret);
+        if (options.body) headers.set("Content-Type", "application/json");
+        let resp;
+        try {
+          resp = await fetch(path, { ...options, headers });
+        } catch {
+          throw new Error("Reel Mind is not reachable. Is it still running?");
+        }
+        if (resp.status === 401) throw new AuthError("That secret did not match.");
+        if (!resp.ok) {
+          let detail = "";
+          try { detail = (await resp.json()).detail || ""; } catch { /* not JSON */ }
+          throw new Error(detail || `Request failed (${resp.status}).`);
+        }
+        return resp.json();
+      }
+
+      async function busy(btn, fn) {
+        btn.disabled = true;
+        btn.setAttribute("aria-busy", "true");
+        try { return await fn(); }
+        finally { btn.disabled = false; btn.removeAttribute("aria-busy"); }
+      }
+
+      function showUnlock(error = "") {
+        $("app-view").hidden = true;
+        $("unlock-view").hidden = false;
+        $("secret-error").textContent = error;
+        $("secret-input").setAttribute("aria-invalid", error ? "true" : "false");
+        $("secret-input").focus();
+      }
+
+      function showApp() {
+        $("unlock-view").hidden = true;
+        $("app-view").hidden = false;
+      }
+
+      function lock(error = "") {
+        secret = "";
+        sessionStorage.removeItem(KEY);
+        $("secret-input").value = "";
+        showUnlock(error);
+      }
+
+      /* ---------- progress ---------- */
+      function renderProgress(stats, auth) {
+        const s = stats || {};
+        const total = s.total || 0;
+        const done = s.done || 0;
+        const waiting = (s.pending || 0) + (s.retry_wait || 0) + (s.processing || 0);
+        const failed = (s.failed || 0) + (s.dead_letter || 0);
+        const skipped = s.skipped || 0;
+        const parts = [`${done} of ${total} Reels are notes`];
+        if (waiting) parts.push(`${waiting} waiting`);
+        if (failed) parts.push(`${failed} failed`);
+        if (skipped) parts.push(`${skipped} skipped`);
+        $("summary").textContent = total ? parts.join(" · ") : "No Reels yet. Share one to Reel Mind to start.";
+        const finished = done + skipped;
+        const pct = total ? Math.round((finished / total) * 100) : 0;
+        $("bar").setAttribute("aria-valuenow", String(pct));
+        $("bar-fill").style.inlineSize = `${pct}%`;
+        const paused = auth && auth.paused;
+        $("paused").hidden = !paused;
+        $("paused-reason").textContent = paused
+          ? (auth.reason || "Instagram needs a login.") + " Add cookies, then resume."
+          : "";
+      }
+
+      /* ---------- inbox ---------- */
+      function triageButton(label, key, status, cls = "") {
+        const btn = el("button", { type: "button", className: cls }, [label, " ", el("kbd", { text: key })]);
+        btn.addEventListener("click", () => triage(status));
+        return btn;
+      }
+
+      function renderInbox() {
+        const box = $("inbox");
+        box.replaceChildren();
+        $("inbox-count").textContent = inbox.length ? String(inbox.length) : "";
+        $("pager").hidden = inbox.length < 2;
+        if (coverUrl) { URL.revokeObjectURL(coverUrl); coverUrl = ""; }
+
+        if (!inbox.length) {
+          box.appendChild(el("p", { className: "empty", text: "Inbox is clear. New notes land here as Reels finish." }));
           return;
         }
-        if (index >= inbox.length) index = 0;
-        if (index < 0) index = inbox.length - 1;
+        index = (index + inbox.length) % inbox.length;
         const item = inbox[index];
+        $("position").textContent = `${index + 1} / ${inbox.length}`;
 
-        if (activeCoverUrl) {
-          URL.revokeObjectURL(activeCoverUrl);
-          activeCoverUrl = "";
-        }
+        const card = el("article", { className: item.has_cover ? "card with-cover" : "card", "aria-labelledby": "card-title" });
         if (item.has_cover) {
-          container.classList.add("with-cover");
-          const img = el("img", {
-            className: "cover-img",
-            alt: `Thumbnail for ${item.title}`,
-          });
-          fetch(`/api/dashboard/assets/${encodeURIComponent(item.shortcode)}`, {
-            headers: { "X-Webhook-Secret": secret },
-          })
+          const img = el("img", { className: "cover", alt: "", width: "120", height: "213" });
+          fetch(`/api/dashboard/assets/${encodeURIComponent(item.shortcode)}`, { headers: { "X-Webhook-Secret": secret } })
             .then((r) => (r.ok ? r.blob() : null))
-            .then((blob) => {
-              if (blob) {
-                activeCoverUrl = URL.createObjectURL(blob);
-                img.src = activeCoverUrl;
-              }
-            })
-            .catch(() => {});
-          container.appendChild(img);
+            .then((b) => { if (b) { coverUrl = URL.createObjectURL(b); img.src = coverUrl; } })
+            .catch(() => { img.remove(); card.classList.remove("with-cover"); });
+          card.appendChild(img);
         }
-
-        const actions = el("div", { className: "row mt-sm" }, [
-          makeTriageBtn("1: Actionable", "actionable", item.shortcode, "primary"),
-          makeTriageBtn("2: Reference", "reference", item.shortcode, ""),
-          makeTriageBtn("3: Archive", "archived", item.shortcode, ""),
-          makeTriageBtn("X: Trash", "trash", item.shortcode, "danger"),
-          makeNavBtn("Prev (K)", -1),
-          makeNavBtn("Next (J)", 1),
+        const meta = [item.creator, item.category, `quality ${item.quality_score}/5`].filter(Boolean).join(" · ");
+        const body = el("div", { className: "card-body" }, [
+          el("h3", { id: "card-title", text: item.title }),
+          el("p", { className: "meta muted small", text: meta }),
+          el("p", { className: "takeaway", text: item.core_takeaway || "No takeaway was written for this Reel." }),
+          item.url ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", className: "small", text: "Watch the Reel" }) : null,
         ]);
+        card.appendChild(body);
 
-        const metaRow = el("div", { className: "row" }, [
-          el("span", { className: "badge", text: item.category }),
-          el("span", { className: "badge", text: `Quality ${item.quality_score}/5` }),
-          item.creator ? el("span", { className: "muted", text: item.creator }) : null,
-          el("span", { className: "muted", text: `${index + 1} of ${inbox.length}` }),
+        const actions = el("div", { className: "actions", role: "group", "aria-label": "Sort this note" }, [
+          triageButton("Do it", "1", "actionable", "primary"),
+          triageButton("Keep", "2", "reference"),
+          triageButton("Archive", "3", "archived"),
+          triageButton("Trash", "X", "trash", "danger"),
         ]);
-
-        const link = item.url
-          ? el("a", {
-              href: item.url,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              text: "Open Source",
-            })
-          : null;
-
-        const details = el("div", {}, [
-          el("h3", { text: item.title }),
-          metaRow,
-          el("p", { text: item.core_takeaway || "No takeaway." }),
-          link,
-          actions,
-        ]);
-        container.appendChild(details);
+        box.append(card, actions);
       }
 
-      function makeNavBtn(label, delta) {
-        const btn = el("button", { type: "button", text: label });
-        btn.addEventListener("click", () => {
-          index += delta;
-          renderTriage();
-        });
-        return btn;
-      }
-
-      function makeTriageBtn(label, statusVal, shortcode, cls) {
-        const btn = el("button", { type: "button", className: cls, text: label });
-        btn.addEventListener("click", () => triageCurrent(shortcode, statusVal));
-        return btn;
-      }
-
-      async function triageCurrent(shortcode, newStatus) {
+      async function triage(status) {
+        const item = inbox[index];
+        if (!item) return;
         try {
-          await apiFetch(`/api/dashboard/triage/${encodeURIComponent(shortcode)}`, {
-            method: "POST",
-            body: JSON.stringify({ status: newStatus }),
+          await api(`/api/dashboard/triage/${encodeURIComponent(item.shortcode)}`, {
+            method: "POST", body: JSON.stringify({ status }),
           });
-          inbox = inbox.filter((it) => it.shortcode !== shortcode);
-          announce(`Marked ${shortcode} as ${newStatus}.`);
-          renderTriage();
-        } catch (err) {
-          announce(`Triage error: ${err.message}`);
-        }
+          inbox.splice(index, 1);
+          const label = { actionable: "Do it", reference: "Keep", archived: "Archive", trash: "Trash" }[status];
+          toast(`Moved "${item.title}" to ${label}.`);
+          renderInbox();
+        } catch (err) { handle(err); }
       }
 
-      function renderOverview(data) {
-        const grid = document.getElementById("stats-grid");
-        grid.replaceChildren();
-        for (const [key, val] of Object.entries(data.stats || {})) {
-          grid.appendChild(
-            el("div", { className: "stat-card" }, [
-              el("div", { className: "stat-label", text: key }),
-              el("div", { className: "stat-value", text: String(val) }),
-            ])
-          );
-        }
-        const tbody = document.getElementById("recent-tbody");
+      /* ---------- queue ---------- */
+      function renderRecent(rows) {
+        const tbody = $("recent");
         tbody.replaceChildren();
-        for (const row of data.recent || []) {
-          tbody.appendChild(
-            el("tr", {}, [
-              el("td", { text: row.shortcode }),
-              el("td", { text: row.ingest_status }),
-              el("td", { text: row.source }),
-              el("td", { text: row.error_code || "-" }),
-              el("td", { text: row.updated_at }),
-            ])
-          );
-        }
-        inbox = data.inbox || [];
-        index = 0;
-        renderTriage();
-      }
-
-      async function loadAll() {
-        if (!secret) return;
-        try {
-          const data = await apiFetch("/api/dashboard/overview");
-          renderOverview(data);
-          announce("Dashboard refreshed.");
-        } catch (err) {
-          announce(`Failed to load dashboard: ${err.message}`);
+        for (const r of rows || []) {
+          const st = r.ingest_status || "";
+          tbody.appendChild(el("tr", {}, [
+            el("td", {}, [r.url ? el("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", text: r.shortcode }) : r.shortcode]),
+            el("td", { className: `status-${st}`, text: (r.error_code ? `${st} (${r.error_code})` : st).replace(/_/g, " ") }),
+            el("td", { className: "col-source muted", text: r.source || "" }),
+            el("td", { className: "col-updated muted num", text: (r.updated_at || "").replace("T", " ").slice(0, 16) }),
+          ]));
         }
       }
 
-      document.getElementById("secret-form").addEventListener("submit", (e) => {
+      /* ---------- load ---------- */
+      function handle(err) {
+        if (err instanceof AuthError) lock(err.message);
+        else toast(err.message);
+      }
+
+      async function load() {
+        try {
+          const data = await api("/api/dashboard/overview");
+          showApp();
+          renderProgress(data.stats, data.auth);
+          renderRecent(data.recent);
+          inbox = data.inbox || [];
+          index = 0;
+          renderInbox();
+          return true;
+        } catch (err) {
+          if (err instanceof AuthError) lock(err.message);
+          else { showApp(); $("summary").textContent = err.message; }
+          return false;
+        }
+      }
+
+      $("secret-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        secret = secretInput.value.trim();
-        sessionStorage.setItem(storageKey, secret);
-        loadAll();
+        const value = $("secret-input").value.trim();
+        if (!value) { showUnlock("Enter the secret first."); return; }
+        secret = value;
+        await busy($("unlock-btn"), async () => {
+          if (await load()) sessionStorage.setItem(KEY, secret);
+        });
       });
 
-      document.getElementById("refresh-btn").addEventListener("click", loadAll);
-      document.getElementById("retry-btn").addEventListener("click", async () => {
-        try {
-          const res = await apiFetch("/api/dashboard/retry-failed", { method: "POST" });
-          announce(`Reset ${res.reset} items to pending.`);
-          await loadAll();
-        } catch (err) {
-          announce(err.message);
-        }
-      });
+      $("lock-btn").addEventListener("click", () => lock());
+      $("prev-btn").addEventListener("click", () => { index -= 1; renderInbox(); });
+      $("next-btn").addEventListener("click", () => { index += 1; renderInbox(); });
 
-      document.getElementById("resume-auth-btn").addEventListener("click", async () => {
+      $("refresh-btn").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+        if (await load()) toast("Up to date.");
+      }));
+      $("retry-btn").addEventListener("click", (e) => busy(e.currentTarget, async () => {
         try {
-          await apiFetch("/auth/resume", { method: "POST" });
-          announce("Auth paused cleared.");
-          await loadAll();
-        } catch (err) {
-          announce(err.message);
-        }
+          const res = await api("/api/dashboard/retry-failed", { method: "POST" });
+          toast(res.reset ? `Queued ${res.reset} failed Reels again.` : "Nothing has failed.");
+          await load();
+        } catch (err) { handle(err); }
+      }));
+      $("prune-btn").addEventListener("click", (e) => {
+        if (!confirm("Delete every note you moved to Trash, and its thumbnail? This cannot be undone.")) return;
+        busy(e.currentTarget, async () => {
+          try {
+            const res = await api("/api/dashboard/prune", { method: "POST" });
+            toast(`Deleted ${res.deleted_notes} notes and ${res.deleted_assets} thumbnails.`);
+            await load();
+          } catch (err) { handle(err); }
+        });
       });
-
-      document.getElementById("prune-btn").addEventListener("click", async () => {
+      $("resume-btn").addEventListener("click", (e) => busy(e.currentTarget, async () => {
         try {
-          const res = await apiFetch("/api/dashboard/prune", { method: "POST" });
-          announce(`Pruned ${res.deleted_notes} notes and ${res.deleted_assets} thumbnails.`);
-          await loadAll();
-        } catch (err) {
-          announce(err.message);
-        }
-      });
+          await api("/auth/resume", { method: "POST" });
+          toast("Downloads resumed.");
+          await load();
+        } catch (err) { handle(err); }
+      }));
 
-      document.getElementById("ask-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const q = document.getElementById("ask-input").value.trim();
-        if (!q) return;
-        const container = document.getElementById("ask-results");
-        container.replaceChildren(el("p", { className: "muted", text: "Searching..." }));
-        try {
-          const data = await apiFetch(`/search?q=${encodeURIComponent(q)}&mode=hybrid`);
-          container.replaceChildren();
-          if (!data.results.length) {
-            container.appendChild(el("p", { className: "muted", text: "No matches." }));
-            return;
-          }
-          const ul = el("ul");
-          for (const hit of data.results) {
-            ul.appendChild(
+      /* ---------- search & ask ---------- */
+      async function runQuery(kind) {
+        const input = $("search-input");
+        const q = input.value.trim();
+        const out = $("search-out");
+        if (!q) { input.focus(); return; }
+        const btn = kind === "ask" ? $("ask-btn") : $("search-btn");
+        out.replaceChildren(el("p", { className: "muted small", text: kind === "ask" ? "Writing an answer from your notes..." : "Searching..." }));
+        await busy(btn, async () => {
+          try {
+            if (kind === "ask") {
+              const data = await api(`/ask?q=${encodeURIComponent(q)}`);
+              const sources = el("ul", { className: "results" }, (data.sources || []).map((s) =>
+                el("li", {}, [s.url ? el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer", text: s.title }) : s.title])));
+              out.replaceChildren(el("p", { className: "answer", text: data.answer }), sources);
+              return;
+            }
+            const data = await api(`/search?q=${encodeURIComponent(q)}&mode=hybrid`);
+            if (!data.results.length) {
+              out.replaceChildren(el("p", { className: "muted small", text: `Nothing matches "${q}". Try fewer or broader words.` }));
+              return;
+            }
+            out.replaceChildren(el("ul", { className: "results" }, data.results.map((h) =>
               el("li", {}, [
-                el("strong", { text: `[${hit.shortcode}] ${hit.title}` }),
-                el("span", { text: ` — ${hit.core_takeaway}` }),
-              ])
-            );
+                h.url ? el("a", { href: h.url, target: "_blank", rel: "noopener noreferrer", text: h.title }) : el("strong", { text: h.title }),
+                h.core_takeaway ? el("p", { className: "muted small", text: h.core_takeaway }) : null,
+              ]))));
+          } catch (err) {
+            if (err instanceof AuthError) lock(err.message);
+            else out.replaceChildren(el("p", { className: "error small", text: err.message }));
           }
-          container.appendChild(ul);
-        } catch (err) {
-          container.replaceChildren(el("p", { className: "muted", text: err.message }));
-        }
-      });
+        });
+      }
+      $("search-form").addEventListener("submit", (e) => { e.preventDefault(); runQuery("search"); });
+      $("ask-btn").addEventListener("click", () => runQuery("ask"));
 
-      document.getElementById("ask-qa-btn").addEventListener("click", async () => {
-        const q = document.getElementById("ask-input").value.trim();
-        if (!q) return;
-        const container = document.getElementById("ask-results");
-        container.replaceChildren(el("p", { className: "muted", text: "Synthesizing..." }));
-        try {
-          const data = await apiFetch(`/ask?q=${encodeURIComponent(q)}`);
-          const list = el("ul");
-          for (const s of data.sources || []) {
-            list.appendChild(el("li", { text: `[${s.shortcode}] ${s.title}` }));
-          }
-          container.replaceChildren(
-            el("p", { text: data.answer }),
-            list
-          );
-        } catch (err) {
-          container.replaceChildren(el("p", { className: "muted", text: err.message }));
-        }
-      });
-
+      /* ---------- keys ---------- */
       document.addEventListener("keydown", (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey || $("app-view").hidden) return;
         const tag = (e.target && e.target.tagName) || "";
-        if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) {
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+          if (e.key === "Escape") e.target.blur();
           return;
         }
-        if (!inbox.length) return;
-        const current = inbox[index];
-        if (!current) return;
         const k = e.key.toLowerCase();
-        if (k === "1") triageCurrent(current.shortcode, "actionable");
-        else if (k === "2") triageCurrent(current.shortcode, "reference");
-        else if (k === "3") triageCurrent(current.shortcode, "archived");
-        else if (k === "x") triageCurrent(current.shortcode, "trash");
-        else if (k === "j") { index += 1; renderTriage(); }
-        else if (k === "k") { index -= 1; renderTriage(); }
+        if (k === "/") { e.preventDefault(); $("search-input").focus(); return; }
+        if (!inbox.length) return;
+        const map = { "1": "actionable", "2": "reference", "3": "archived", x: "trash" };
+        if (map[k]) triage(map[k]);
+        else if (k === "j") { index += 1; renderInbox(); }
+        else if (k === "k") { index -= 1; renderInbox(); }
       });
 
-      if (secret) loadAll();
+      if (secret) load(); else showUnlock();
     })();
   </script>
 </body>
